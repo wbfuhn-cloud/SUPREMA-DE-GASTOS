@@ -58,9 +58,9 @@ def build_maturity_status(*, paper_metrics: dict[str, Any], paper_gate: dict[str
                           scan_results: list[dict[str, Any]]) -> dict[str, Any]:
     """Construye el semáforo de fase sólo con evidencia observable."""
     quality = _data_quality(scan_results)
-    sessions = int(paper_metrics.get("market_sessions") or 0)
-    signals = int(paper_metrics.get("eligible_signals") or 0)
-    executable = int(paper_metrics.get("positive_executable_signals") or 0)
+    sessions = paper_metrics.get("market_sessions")
+    signals = paper_metrics.get("eligible_signals")
+    executable = paper_metrics.get("positive_executable_signals")
     paper_checks = paper_gate.get("checks") or {}
     paper_check_ratio = (sum(value is True for value in paper_checks.values()) / len(paper_checks)
                          if paper_checks else 0.0)
@@ -68,11 +68,11 @@ def build_maturity_status(*, paper_metrics: dict[str, Any], paper_gate: dict[str
     evidence = {
         "data_quality": quality,
         "market_sessions": {"current": sessions, "required": MIN_SESSIONS,
-                            "approved": sessions >= MIN_SESSIONS},
+                            "approved": sessions is not None and sessions >= MIN_SESSIONS},
         "eligible_signals": {"current": signals, "required": MIN_SIGNALS,
-                             "approved": signals >= MIN_SIGNALS},
+                             "approved": signals is not None and signals >= MIN_SIGNALS},
         "executable_signals": {"current": executable, "required": MIN_EXECUTABLE_SIGNALS,
-                               "approved": executable >= MIN_EXECUTABLE_SIGNALS},
+                               "approved": executable is not None and executable >= MIN_EXECUTABLE_SIGNALS},
         "paper_checks": {"passed": sum(value is True for value in paper_checks.values()),
                          "total": len(paper_checks), "approved": paper_gate.get("approved") is True},
     }
@@ -112,6 +112,9 @@ def build_maturity_status(*, paper_metrics: dict[str, Any], paper_gate: dict[str
         elif not quality["approved"]:
             next_step = {"code": "DATA_QUALITY", "label": "Elevar la calidad de datos a 90% o más",
                          "detail": "Todas las observaciones usadas por una señal deben superar el umbral."}
+        elif None in (sessions, signals, executable):
+            next_step = {"code": "MISSING_METRICS", "label": "Consultar los conteos de simulación",
+                         "detail": "El registro de simulación devolvió métricas incompletas."}
         elif sessions < MIN_SESSIONS:
             next_step = {"code": "SESSIONS", "label": f"Completar {MIN_SESSIONS} sesiones de mercado",
                          "detail": f"Faltan {MIN_SESSIONS - sessions} sesiones prospectivas."}

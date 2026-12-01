@@ -339,7 +339,7 @@ class PredictionLedger:
             quote = row.get("Quote") or {}
             if not quote.get("market_timestamp") or not quote.get("provider"):
                 continue
-            horizon_map = row.get("Horizon_Scores") or {}
+            horizon_map = row.get("Fusion_Horizons") or row.get("Horizon_Scores") or {}
             row_prediction_ids: dict[str, str] = {}
             for horizon in HORIZONS:
                 group = "short" if horizon in (1, 3) else "swing" if horizon in (5, 10) else "trend"
@@ -368,7 +368,7 @@ class PredictionLedger:
                         "market_cap": row.get("Market_Cap"),
                         "horizon": horizon_result,
                     },
-                    "feature_version": row.get("Heuristic_Version", "unknown"),
+                    "feature_version": row.get("Evidence_Feature_Version") or row.get("Heuristic_Version", "unknown"),
                     "signal": signal,
                     "probability": probability,
                     "score": horizon_result.get("score", row.get("Score", 0)),
@@ -416,6 +416,10 @@ class PredictionLedger:
             ).fetchone()
         if result["status"] != "PENDING":
             return dict(result)
+        due_session = date.fromisoformat(result["due_session"])
+        current = as_of or utc_now()
+        if current < self.calendar.close_time(due_session):
+            raise ValueError("El horizonte aún no ha vencido")
         if history is None or history.empty:
             raise ValueError("Sin histórico para verificar")
         frame = history.copy()
@@ -425,12 +429,14 @@ class PredictionLedger:
         local_dates = index.tz_convert(self.calendar.timezone).date
         frame = frame.assign(_session=local_dates).drop_duplicates("_session", keep="last").set_index("_session")
         entry_session = date.fromisoformat(prediction["expected_entry_session"])
-        due_session = date.fromisoformat(result["due_session"])
-        if entry_session not in frame.index or due_session not in frame.index:
-            raise ValueError("Histórico incompleto para las sesiones de entrada/salida")
-        current = as_of or utc_now()
-        if current < self.calendar.close_time(due_session):
-            raise ValueError("El horizonte aún no ha vencido")
+        missing_entry = entry_session not in frame.index or pd.isna(frame.loc[entry_session, "Open"])
+        missing_exit = due_session not in frame.index or pd.isna(frame.loc[due_session, "Close"])
+        if missing_entry and missing_exit:
+            raise ValueError("MISSING_ENTRY_AND_EXIT_PRICES")
+        if missing_entry:
+            raise ValueError("MISSING_ENTRY_PRICE")
+        if missing_exit:
+            raise ValueError("MISSING_EXIT_PRICE")
         entry_price = float(frame.loc[entry_session, "Open"])
         exit_price = float(frame.loc[due_session, "Close"])
         if entry_price <= 0 or exit_price <= 0:
@@ -497,6 +503,14 @@ class PredictionLedger:
                     )
                     summary["irrecoverable"] += 1
                 else:
+                    reason = str(error)
+                    if reason not in {"MISSING_ENTRY_PRICE", "MISSING_EXIT_PRICE", "MISSING_ENTRY_AND_EXIT_PRICES"}:
+                        reason = None
+                    with self._connection() as connection:
+                        connection.execute("""
+                            UPDATE prediction_results_v3 SET resolution_reason=?
+                            WHERE prediction_id=? AND status='PENDING'
+                        """, (reason, prediction["prediction_id"]))
                     summary["pending"] += 1
         return summary
 
@@ -615,10 +629,11 @@ class PredictionLedger:
             rows = connection.execute("""
                 SELECT p.prediction_id,p.emitted_at,p.symbol,p.score,p.expected_entry_price,
                        p.horizon_sessions,p.signal,p.model_version,r.status,r.net_return,
-                       r.market_label,r.resolution_reason
+                       r.market_label,r.resolution_reason,r.due_session
                 FROM predictions_v3 p JOIN prediction_results_v3 r USING(prediction_id)
                 ORDER BY p.emitted_at DESC, p.prediction_id DESC LIMIT ?
             """, (max(1, min(int(limit), 500)),)).fetchall()
+        now = utc_now()
         return [{
             "prediction_id": row["prediction_id"],
             "scan_date": row["emitted_at"],
@@ -626,6 +641,8 @@ class PredictionLedger:
             "score": row["score"],
             "price_at_rec": row["expected_entry_price"],
             "horizon_sessions": row["horizon_sessions"],
+            "due_session": row["due_session"],
+            "evaluation_due": now >= self.calendar.close_time(date.fromisoformat(row["due_session"])),
             "signal": row["signal"],
             "model_version": row["model_version"],
             "status": row["status"],
@@ -635,7 +652,7 @@ class PredictionLedger:
         } for row in rows]
 
     def import_legacy_as_irrecoverable(self, legacy_path: str | Path, source: str = "learner_v1") -> list[dict[str, Any]]:
-        uri = f"file:{Path(legacy_path).resolve()}?mode=ro&immutable=1"
+        uri = f"{Path(legacy_path).resolve().as_uri()}?mode=ro&immutable=1"
         legacy = sqlite3.connect(uri, uri=True)
         legacy.row_factory = sqlite3.Row
         rows = legacy.execute("""

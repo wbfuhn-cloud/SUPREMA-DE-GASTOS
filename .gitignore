@@ -67,3 +67,8 @@ database/*.tmp
 database/bolsa_worker_status.json
 database/user_feedback_reports.jsonl
 logs/
+
+# Historical research generated reports
+database/historical_research.json
+
+.venv.incompleto*/

@@ -30,7 +30,7 @@ class LearnerConfidenceTests(unittest.TestCase):
         self.assertIsNone(result["confidence"])
         self.assertEqual(result["sample_size"], 0)
 
-    def test_verified_history_produces_evidence_based_confidence(self):
+    def test_legacy_history_does_not_supply_forecast_confidence(self):
         conn = sqlite3.connect(self.db_path)
         try:
             conn.execute(
@@ -46,9 +46,9 @@ class LearnerConfidenceTests(unittest.TestCase):
         finally:
             conn.close()
         result = self.db.get_confidence_for_ticker("TEST", "Technology", 50)
-        self.assertTrue(result["available"])
-        self.assertGreater(result["confidence"], 50)
-        self.assertGreaterEqual(result["sample_size"], 1)
+        self.assertFalse(result["available"])
+        self.assertIsNone(result["confidence"])
+        self.assertEqual(result["sample_size"], 0)
 
 
 class MlFallbackTests(unittest.TestCase):
@@ -88,8 +88,15 @@ class UiContractTests(unittest.TestCase):
 
     def test_accessible_tab_and_confirmation_contract(self):
         self.assertIn('role="tablist"', self.html)
-        self.assertEqual(self.html.count('role="tab"'), 3)
-        self.assertEqual(self.html.count('role="tabpanel"'), 3)
+        from bs4 import BeautifulSoup
+        document = BeautifulSoup(self.html, 'html.parser')
+        tabs = document.select('[role="tab"]')
+        panels = document.select('[role="tabpanel"]')
+        expected = {'volatility-tab', 'medium-tab', 'gems-tab', 'ai-tab'}
+        self.assertEqual({p.get('id') for p in panels}, expected)
+        self.assertEqual({t.get('aria-controls') for t in tabs}, expected)
+        self.assertEqual(len(tabs), len(expected))
+        self.assertEqual(sum(t.get('aria-selected') == 'true' for t in tabs), 1)
         self.assertIn('id="app-confirm-dialog"', self.html)
         self.assertIn('id="toast-region"', self.html)
         self.assertNotIn("confirm(`", self.javascript)

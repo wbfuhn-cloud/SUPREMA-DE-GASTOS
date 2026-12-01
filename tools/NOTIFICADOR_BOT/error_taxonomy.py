@@ -35,6 +35,8 @@ def classify_error(message: Any, *, status_code: int | None = None,
     lowered = safe.lower()
     if status_code in {401, 403, 429} or any(word in lowered for word in ("unauthorized", "no autorizado", "csrf", "rate limit")):
         category = "AUTH_SECURITY"
+    elif "syntaxerror" in lowered or "unexpected token" in lowered:
+        category = "RENDERING"
     elif any(word in lowered for word in ("null", "undefined", "classlist", "queryselector", "elemento")):
         category = "DOM_NULL"
     elif status_code is not None and status_code >= 400 or any(word in lowered for word in ("fetch", "network", "timeout", "http ", "conexión")):

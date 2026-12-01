@@ -16,6 +16,7 @@ from market_data import exchange_rate_contract, quote_from_history, ensure_quote
 from technical_engine import HEURISTIC_VERSION, evaluate_heuristic
 from signal_fusion import FUSION_VERSION, FusionInput, fuse_signal
 from portfolio_status import classify_portfolio_position
+from portfolio_statistics import build_portfolio_statistics
 
 
 def _is_leveraged_etf(ticker: str) -> bool:
@@ -27,10 +28,14 @@ def analyze_ticker_strategy(
     entry_price: float = 0,
     qty: float = 0,
     quote_override: dict | None = None,
+    *,
+    history_sink: dict | None = None,
 ) -> dict:
     """Análisis técnico completo con veredicto de acción para un ticker."""
     try:
-        df = _fetch_history_raw(ticker_symbol, period='1y')
+        df = _fetch_history_raw(ticker_symbol, period='2y' if history_sink is not None else '1y')
+        if history_sink is not None and df is not None:
+            history_sink[ticker_symbol] = df
         if quote_override:
             if quote_override.get('symbol') != ticker_symbol.upper():
                 raise ValueError('La cotización canónica no corresponde al ticker')
@@ -183,10 +188,11 @@ def analyze_ticker_strategy(
             "error":        None
         }
     except Exception as e:
-        return {"ticker": ticker_symbol, "error": str(e)}
+        return {"ticker": ticker_symbol, "qty": qty, "entry_price": entry_price, "error": str(e)}
 
 
-def analyze_portfolio(portfolio_data, quote_overrides: dict | None = None) -> list:
+def analyze_portfolio(portfolio_data, quote_overrides: dict | None = None, *,
+                      statistics: dict | None = None) -> list:
     """
     Analiza el portafolio.
     portfolio_data puede ser una lista de tickers o un dict {TICKER: {qty, avg_price}}
@@ -205,12 +211,19 @@ def analyze_portfolio(portfolio_data, quote_overrides: dict | None = None) -> li
         for t in portfolio_data:
             tasks.append((t.upper(), 0, 0))
 
-    if not tasks: return []
+    if not tasks:
+        if statistics is not None:
+            statistics.update(build_portfolio_statistics([], {}, None))
+        return []
+
+    histories = {} if statistics is not None else None
 
     def _worker(task):
-        return analyze_ticker_strategy(task[0], task[1], task[2], quote_overrides.get(task[0]))
+        args = (*task, quote_overrides.get(task[0]))
+        return analyze_ticker_strategy(*args) if histories is None else analyze_ticker_strategy(*args, history_sink=histories)
 
-    with ThreadPoolExecutor(max_workers=min(len(tasks), 8)) as ex:
+    with ThreadPoolExecutor(max_workers=min(len(tasks) + 1, 8)) as ex:
+        fx = ex.submit(_fetch_history_raw, "USDMXN=X", period="2y") if histories is not None else None
         futures = list(ex.map(_worker, tasks))
 
     for res in futures:
@@ -222,6 +235,8 @@ def analyze_portfolio(portfolio_data, quote_overrides: dict | None = None) -> li
                 res["pl_mxn"] = round(res["pl_val"] * exchange_rate, 2)
         results.append(res)
 
+    if statistics is not None:
+        statistics.update(build_portfolio_statistics(results, histories, fx.result()))
     return results
 
 

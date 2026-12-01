@@ -385,7 +385,7 @@ class CloudflareDatabaseManager(BaseDatabaseManager):
     """Implementación conectada a Cloudflare D1 vía HTTP REST API."""
     storage_mode = "cloud"
 
-    def __init__(self, account_id: str, db_id: str, api_token: str):
+    def __init__(self, account_id: str, db_id: str, api_token: str, email: str = None):
         self._logger = logging.getLogger(self.__class__.__name__)
         self.account_id = account_id
         self.db_id = db_id
@@ -395,6 +395,11 @@ class CloudflareDatabaseManager(BaseDatabaseManager):
             "Authorization": f"Bearer {api_token}",
             "Content-Type": "application/json"
         }
+        if api_token.startswith('cfk_'):
+            if not email:
+                raise DatabaseUnavailable('La clave global requiere CLOUDFLARE_EMAIL en .env.')
+            self.headers = {'X-Auth-Key': api_token, 'X-Auth-Email': email,
+                            'Content-Type': 'application/json'}
         self._unavailable_until = 0.0
         self._unavailable_reason = ''
         
@@ -649,7 +654,7 @@ def get_database_manager(db_path: Optional[str] = None) -> BaseDatabaseManager:
 
     if account_id and db_id and api_token:
         print("[DB] Configuración de Cloudflare D1 detectada. Usando base de datos en la NUBE.")
-        return CloudflareDatabaseManager(account_id, db_id, api_token)
+        return CloudflareDatabaseManager(account_id, db_id, api_token, os.getenv("CLOUDFLARE_EMAIL"))
     else:
         print("[DB] Usando base de datos SQLite LOCAL.")
         return LocalDatabaseManager(db_path)

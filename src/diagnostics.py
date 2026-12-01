@@ -70,7 +70,7 @@ def status(root=ROOT):
     findings = []
     if not env:
         findings.append('No se encontró configuración .env.')
-    if token.startswith('cfk_'):
+    if token.startswith('cfk_') and not env.get('CLOUDFLARE_EMAIL'):
         findings.append('La clave global está en el campo API_TOKEN. Requiere correo de Cloudflare y autenticación X-Auth-Key/X-Auth-Email.')
     result = {
         'env_exists': (root / '.env').is_file(),
@@ -133,3 +133,24 @@ def recent_errors(root=ROOT, lines=30):
                              if any(level in line.upper() for level in ('ERROR', 'WARNING', 'TRACEBACK', 'EXCEPTION'))), maxlen=lines)
         result[name] = {'exists': True, 'entries': list(entries)}
     return result
+
+
+def cloud_probe(root=ROOT):
+    """Explicit read-only D1 connectivity probe; never migrates settings."""
+    from src.database import CloudflareDatabaseManager, DatabaseUnavailable
+    env = read_env(root)
+    names = ('CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_D1_DATABASE_ID', 'CLOUDFLARE_API_TOKEN')
+    if not all(env.get(key) for key in names):
+        return {'connected': False, 'error': 'Configuración D1 incompleta.'}
+    try:
+        db = CloudflareDatabaseManager(*(env[key] for key in names), email=env.get('CLOUDFLARE_EMAIL'))
+        rows = db._query('SELECT 1 AS connection_ok')
+        result = {'connected': bool(rows and rows[0].get('connection_ok') == 1), 'read_only': True}
+        try:
+            portfolio = db._query('SELECT COUNT(*) AS records FROM app_settings WHERE key = ?', ['bolsa.portfolio.v1'])
+            result['portfolio_setting_exists'] = bool(portfolio and portfolio[0]['records'])
+        except DatabaseUnavailable:
+            result['portfolio_setting_exists'] = None
+        return result
+    except DatabaseUnavailable as exc:
+        return {'connected': False, 'read_only': True, 'error': redact(str(exc), secret_values(root))}

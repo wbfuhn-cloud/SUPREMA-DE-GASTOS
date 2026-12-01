@@ -137,6 +137,24 @@ class ImmutablePredictionTests(LedgerCase):
         self.assertTrue(all(item["market_cap"] is None for item in features))
 
 
+    def test_ledger_records_final_fusion_not_overridden_heuristic(self):
+        row = {
+            "Ticker": "SOXS", "Score": 80, "Signal_Eligible": True,
+            "Signal_State": "ESPERAR", "Heuristic_Version": "3",
+            "Evidence_Feature_Version": "3|fusion:1",
+            "Quote": {"price": 10, "provider": "test",
+                      "market_timestamp": "2026-09-08T20:00:00Z"},
+            "Horizon_Scores": {"swing": {"state": "COMPRAR"}},
+            "Fusion_Horizons": {"swing": {"state": "ESPERAR"}},
+        }
+        self.ledger.record_scan_results([row])
+        with self.ledger._connection() as conn:
+            rows = conn.execute("SELECT signal, feature_version FROM predictions_v3").fetchall()
+        self.assertTrue(rows)
+        self.assertTrue(all(r['signal'] == 'ESPERAR' for r in rows))
+        self.assertTrue(all(r['feature_version'] == '3|fusion:1' for r in rows))
+
+
 class OutcomeTests(LedgerCase):
     def test_all_five_horizons_use_their_own_due_session(self):
         sessions = [date(2026, 9, day) for day in (9, 10, 11, 14, 15, 16, 17, 18, 21, 22, 23, 24, 25, 28, 29, 30)]

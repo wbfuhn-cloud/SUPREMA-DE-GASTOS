@@ -1,84 +1,50 @@
-# Bot de Gastos con IA
+# Asistente Financiero y Bolsa
 
-Bot automatizado que analiza fotos de recibos usando Google Gemini AI y guarda los gastos en una base de datos SQLite.
+Aplicación Python con dashboard de gastos, portafolio conectado a Cloudflare D1,
+escáner bursátil, investigación histórica y CLI de diagnóstico.
 
-## Características
+## Instalar en otra PC Windows
 
-- 📸 **Análisis de Tickets**: Sube una foto y extrae automáticamente: fecha, monto, tienda, categoría
-- 🎤 **Notas de Voz**: Dicta tus gastos y el bot los procesa con IA
-- ✏️ **Edición Interactiva**: Modifica datos antes de guardar con botones o texto
-- 📊 **Dashboard Web**: Visualiza tus gastos con gráficos interactivos
-- 🗄️ **Base de Datos SQLite**: Almacenamiento robusto y eficiente
-- 🌐 **Acceso Remoto**: Dashboard accesible desde cualquier dispositivo
+1. Descarga **Code → Download ZIP** desde la rama `main` de GitHub y extrae todo
+   en una carpeta propia, por ejemplo `C:\Aplicaciones\AsistenteFinanciero`.
+   También puedes clonar el repositorio con Git.
+2. Copia tu archivo **`.env`** junto a `iniciar.cmd`. No copies `.venv` de otra PC.
+   Si no tienes configuración, rellena `.env.example` y guárdalo como `.env`.
+3. Ejecuta **`instalar.cmd`**. Busca Python compatible; si falta, intenta instalar
+   Python 3.12 mediante winget. Descarga las dependencias y crea el entorno local.
+   Si winget no está disponible, instala Python 3.12 con Tcl/Tk desde python.org.
+4. Ejecuta **`iniciar.cmd`** y abre <http://127.0.0.1:5050/bolsa> o
+   <http://127.0.0.1:5050/dashboard>.
 
-## Instalación
+La primera instalación necesita Internet. Las próximas veces usa `iniciar.cmd`.
+El código utiliza las credenciales D1 del `.env` para recuperar el portafolio y
+los gastos en la nube. Los escaneos, simulaciones e históricos locales empiezan
+a generarse en la PC nueva; el ZIP no incluye datos privados ni entornos virtuales.
+No ejecutes simultáneamente el mismo bot Telegram en dos PCs: el polling puede
+entrar en conflicto. Para trasladar el servicio, cierra la instancia anterior.
 
-1. Clona el repositorio
-2. Instala dependencias:
-   ```bash
-   pip install -r requirements.txt
-   ```
-3. Configura tu archivo `.env` con:
-   ```
-   TELEGRAM_BOT_TOKEN=tu_token_aqui
-   GOOGLE_API_KEY=tu_api_key_aqui
-   ```
-4. Ejecuta `start.bat` o `iniciar.bat`
+Las credenciales permanecen en cada PC y no se publican. El inicio normal no
+actualiza Git. Si clonaste el repo puedes usar `iniciar.cmd --update`; si usas
+ZIP descarga y extrae la nueva versión en otra carpeta y copia tu `.env`.
 
-## Uso
+## Diagnóstico
 
-1. Inicia el bot desde la GUI
-2. En Telegram:
-   - Envía una foto del ticket
-   - El bot la analizará y guardará en la base de datos
-3. Accede al dashboard web para ver tus gastos
+Desde la carpeta del proyecto:
 
-## Estructura del Proyecto
-
-```
-├── src/
-│   ├── bot.py           - Bot de Telegram
-│   ├── analyzer.py      - Análisis con Gemini AI
-│   ├── database.py      - Gestión de base de datos SQLite
-│   ├── dashboard.py     - Generación de dashboard HTML
-│   ├── server.py        - Servidor web Flask
-│   ├── config.py        - Configuración centralizada
-│   └── excel_export.py  - Exportación a Excel (opcional)
-├── database/
-│   └── expenses.db      - Base de datos SQLite
-├── start.bat            - Lanzador de la aplicación
-├── iniciar.bat          - Verificación y arranque
-├── main.py              - Punto de entrada
-└── requirements.txt     - Dependencias
+```powershell
+.\iniciar.cmd --check
+.\.venv\Scripts\python.exe diagnostico.py nube --json
+.\.venv\Scripts\python.exe diagnostico.py bolsa --ticker SOXS --json
+.\.venv\Scripts\python.exe diagnostico.py historico --json
 ```
 
-## Solución de Problemas
+Para descargar y recalcular el histórico:
 
-### Error: "Conflict: terminated by other getUpdates request"
-
-Este error significa que ya hay otra instancia del bot corriendo. **Solución:**
-
-1. Ejecuta `stop_bot.bat` para detener todas las instancias
-2. Espera 5 segundos
-3. Ejecuta `start.bat` nuevamente
-
-**O manualmente:**
-```bash
-taskkill /F /IM python.exe /T
+```powershell
+.\.venv\Scripts\python.exe diagnostico.py historico --actualizar --json
 ```
 
-### Problemas de cuota de API
-
-Si tienes problemas de cuota en el futuro:
-
-1. Ejecuta `python tools/check_models.py` para ver modelos disponibles
-2. Actualiza `src/analyzer.py` línea 20 con otro modelo
-3. Los modelos gemini-2.5-x suelen tener mejor cuota
-
-## Archivos Importantes
-
-- `src/bot.py` - Lógica del bot de Telegram
-- `src/analyzer.py` - Análisis con Gemini
-- `src/database.py` - Gestión de base de datos SQLite
-- `database/expenses.db` - Base de datos de gastos
-- `.env` - Configuración (tokens y claves)
+Consulta [la guía del CLI](docs/DIAGNOSTICO_LLM.md). Las señales heurísticas y los
+resultados de backtest son investigación; no acreditan rentabilidad futura ni
+sustituyen la validación prospectiva. La simulación todavía tiene controles por
+completar. La disponibilidad de datos depende de los proveedores externos.

@@ -141,6 +141,12 @@ WRITE_PATHS = ('/api/portfolio', '/api/learner/feedback', '/api/ml/retrain',
                '/api/bolsa/operations/kill-switch')
 
 
+@app.get('/api/bolsa/boletin')
+def bolsa_boletin():
+    from src.market_bulletin import bulletin
+    return jsonify(bulletin())
+
+
 @app.before_request
 def _operational_request_controls():
     g.request_started = _time.perf_counter()
@@ -256,9 +262,23 @@ def _load_scan_persistence():
                 loaded_results = data.get('results', [])
                 try:
                     from market_data import ensure_quote_contract
+                    try:
+                        from viability_scorer import ViabilityScorer
+                    except ImportError:
+                        ViabilityScorer = None
                     upgraded = []
                     for result in loaded_results:
                         quote = ensure_quote_contract(result)
+                        viab_pct = result.get('Viability_Pct')
+                        viab_band = result.get('Viability_Band')
+                        viab_reco = result.get('Viability_Recommendation')
+                        viab_comp = result.get('Viability_Components')
+                        if (viab_pct is None or not viab_comp) and ViabilityScorer:
+                            v_calc = ViabilityScorer.calculate(result)
+                            viab_pct = v_calc['viability_pct']
+                            viab_band = v_calc.get('confidence_band') or v_calc.get('band')
+                            viab_reco = v_calc.get('recommendation')
+                            viab_comp = v_calc.get('components')
                         upgraded.append({
                             **result,
                             'Quote': quote,
@@ -271,10 +291,14 @@ def _load_scan_persistence():
                             'Data_Quality': quote.get('quality_score', 0.0),
                             'Data_Quality_Issues': quote.get('quality_issues', []),
                             'Signal_Eligible': result.get('Signal_Eligible') is True and not quote.get('is_stale', True) and quote.get('quality_score', 0.0) >= 0.90,
+                            'Viability_Pct': viab_pct,
+                            'Viability_Band': viab_band,
+                            'Viability_Recommendation': viab_reco,
+                            'Viability_Components': viab_comp,
                         })
                     loaded_results = upgraded
                 except Exception as exc:
-                    logger.warning(f"No se pudo actualizar contrato de cotización: {exc}")
+                    logger.warning(f"No se pudo actualizar contrato de cotización o viabilidad: {exc}")
                 SCAN_STATE['results'] = loaded_results
                 SCAN_STATE['market_context'] = data.get('market_context')
                 SCAN_STATE['generated_at_utc'] = data.get('generated_at_utc') or data.get('timestamp')
@@ -328,11 +352,22 @@ def _refresh_external_scan_results() -> None:
 def _current_scan_view():
     """Evalúa frescura al consultar, sin modificar el snapshot del escáner."""
     from market_data import ensure_quote_contract
+    try:
+        from viability_scorer import ViabilityScorer
+    except ImportError:
+        ViabilityScorer = None
     view = []
     for row in SCAN_STATE['results']:
         quote = ensure_quote_contract(row)
         eligible = row.get('Signal_Eligible') is True and not quote.get('is_stale', True)
-        view.append({**row, 'Quote': quote, 'Signal_Eligible': eligible,
+        row_copy = {**row}
+        if (row_copy.get('Viability_Pct') is None or not row_copy.get('Viability_Components')) and ViabilityScorer:
+            v_calc = ViabilityScorer.calculate(row_copy)
+            row_copy['Viability_Pct'] = v_calc['viability_pct']
+            row_copy['Viability_Band'] = v_calc.get('confidence_band') or v_calc.get('band')
+            row_copy['Viability_Recommendation'] = v_calc.get('recommendation')
+            row_copy['Viability_Components'] = v_calc.get('components')
+        view.append({**row_copy, 'Quote': quote, 'Signal_Eligible': eligible,
                      'Signal_State': row.get('Signal_State') if eligible else 'SIN SEÑAL',
                      'Research_Only': True, 'Execution_Allowed': False,
                      'Purchase_Candidate_Today': False})
@@ -378,10 +413,10 @@ def _run_scan_worker(use_cache: bool = True, max_workers: int = 15, source: str 
             raise RuntimeError(f"Motor de escaneo no disponible. Error: {visor_import_error}")
 
         # Obtener contexto de mercado antes del escaneo
+        market_ctx = SCAN_STATE.get('market_context')
         try:
             from stock_scanner import get_market_regime  # type: ignore
             market_ctx = get_market_regime()
-            SCAN_STATE['market_context'] = market_ctx
         except Exception as e:
             logger.warning(f"No se pudo obtener contexto de mercado: {e}")
 
@@ -396,13 +431,18 @@ def _run_scan_worker(use_cache: bool = True, max_workers: int = 15, source: str 
         if SCAN_STATE['stop_event'].is_set():
             SCAN_STATE['message'] = 'Escaneo Detenido'
         elif isinstance(data, list) or isinstance(data, dict):
-            if isinstance(data, list):
-                SCAN_STATE['results']  = data
-                SCAN_STATE['message']  = f'[OK] Escaneo finalizado: {len(data)} oportunidades'
-            else:
-                SCAN_STATE['results']        = data.get('results', [])
-                SCAN_STATE['market_context'] = data.get('market_context')
-                SCAN_STATE['message']        = 'Escaneo Finalizado'
+            rows = data if isinstance(data, list) else data.get('results')
+            if not isinstance(rows, list) or not rows:
+                SCAN_STATE['message'] = (
+                    'Escaneo sin resultados. Se conserva el último escaneo disponible.'
+                    if SCAN_STATE['results'] else 'Escaneo sin resultados. Aún no hay símbolos para mostrar.'
+                )
+                logger.warning("[BOLSA] %s", SCAN_STATE['message'])
+                return
+            SCAN_STATE['results'] = rows
+            SCAN_STATE['market_context'] = (data.get('market_context') or market_ctx
+                                            if isinstance(data, dict) else market_ctx)
+            SCAN_STATE['message'] = f'[OK] Escaneo finalizado: {len(rows)} símbolos'
                 
             SCAN_STATE['progress'] = 1.0
             SCAN_STATE['generated_at_utc'] = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
@@ -430,6 +470,11 @@ def _run_scan_worker(use_cache: bool = True, max_workers: int = 15, source: str 
             except Exception as exc:
                 logger.warning("Verificación secundaria omitida: %s", type(exc).__name__)
             _save_scan_persistence()
+            try:
+                from historical_report import refresh_report
+                threading.Thread(target=refresh_report, daemon=True, name='historical-research').start()
+            except Exception:
+                logger.warning('No se pudo iniciar evaluación histórica.')
             try:
                 for result in SCAN_STATE['results']:
                     quote = result.get('Quote') or {}
@@ -1261,6 +1306,14 @@ def bolsa_release_status():
     return jsonify({'status': 'ok', 'release': current_project_gate()})
 
 
+@app.route('/api/bolsa/historico', methods=['GET'])
+def historical_research_status():
+    path = Path(__file__).resolve().parents[1] / 'database' / 'historical_research.json'
+    if not path.is_file():
+        return jsonify({'status': 'sin_reporte'})
+    return send_file(path, mimetype='application/json', max_age=0)
+
+
 @app.route('/api/bolsa/maturity', methods=['GET'])
 def bolsa_maturity_status():
     _refresh_external_scan_results()
@@ -1496,8 +1549,9 @@ def analyze_portfolio_api():
             quote = result.get('Quote')
             if isinstance(quote, dict) and quote.get('symbol'):
                 quote_overrides[quote['symbol']] = quote
-        results = analyze_portfolio(portfolio, quote_overrides=quote_overrides)
-        return jsonify({'status': 'ok', 'results': results, 'sync': sync})
+        statistics = {}
+        results = analyze_portfolio(portfolio, quote_overrides=quote_overrides, statistics=statistics)
+        return jsonify({'status': 'ok', 'results': results, 'sync': sync, 'statistics': statistics})
     except Exception as e:
         logger.error(f"Error analizando portafolio: {e}", exc_info=True)
         return jsonify({'status': 'error', 'message': sanitize_public_error(e)}), 500

@@ -17,6 +17,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from prediction_ledger import CostPolicy, PredictionLedger
+try:
+    from failure_learner import FailureLearner
+except ImportError:
+    FailureLearner = None
 
 logger = logging.getLogger(__name__)
 
@@ -489,172 +493,12 @@ class RecommendationDB:
             conn.close()
 
     def get_confidence_for_ticker(self, ticker: str, sector: str = '',
-                                   rsi: float = 50, signal: str = '') -> dict:
-        """
-        Calcula un score de confianza para un ticker basado en
-        el historial de tickers similares.
-        """
+                                  rsi: float = 50, signal: str = '', **context) -> dict:
+        """Compatibility API for descriptive evidence, not probability."""
+        from historical_evidence import historical_evidence
         conn = self._get_conn()
         try:
-            # El ledger v3 es la fuente vigente. Desde octubre de 2026 las
-            # predicciones se registran aquí; consultar sólo `recommendations`
-            # dejaba la UI permanentemente en N/D pese a existir verificaciones.
-            normalized_signal = str(signal or '').upper()
-            if normalized_signal == 'SIN SEÑAL':
-                return {
-                    'available': False, 'confidence': None,
-                    'level': 'no_disponible',
-                    'notes': ['No hay una señal elegible que medir'],
-                    'sample_size': 0, 'direct_history': 0,
-                    'source': 'prediction_ledger_v3',
-                }
-            signal_group = (
-                ('COMPRAR', 'MANTENER') if normalized_signal in {'COMPRAR', 'MANTENER'}
-                else ('SALIR', 'REDUCIR') if normalized_signal in {'SALIR', 'REDUCIR'}
-                else ('MANTENER/ESPERAR', 'ESPERAR')
-            )
-            placeholders = ','.join('?' for _ in signal_group)
-            success_sql = """
-                CASE
-                  WHEN r.market_label IN ('COMPRA_EXITOSA','SALIDA_CORRECTA') THEN 1
-                  WHEN p.signal IN ('MANTENER/ESPERAR','ESPERAR')
-                       AND r.net_return BETWEEN r.negative_threshold AND r.positive_threshold THEN 1
-                  ELSE 0
-                END
-            """
-            labeled_sql = """
-                r.status='VERIFIED' AND r.net_return IS NOT NULL
-                AND r.positive_threshold IS NOT NULL AND r.negative_threshold IS NOT NULL
-            """
-            direct_v3 = conn.execute(f"""
-                SELECT COUNT(*) total, SUM({success_sql}) good
-                FROM predictions_v3 p JOIN prediction_results_v3 r USING(prediction_id)
-                WHERE {labeled_sql} AND p.symbol=? AND p.signal IN ({placeholders})
-            """, (ticker, *signal_group)).fetchone()
-            similar_v3 = conn.execute(f"""
-                SELECT COUNT(*) total, SUM({success_sql}) good
-                FROM predictions_v3 p JOIN prediction_results_v3 r USING(prediction_id)
-                WHERE {labeled_sql} AND p.signal IN ({placeholders})
-                  AND CAST(json_extract(p.features_json, '$.rsi') AS REAL) BETWEEN ? AND ?
-            """, (*signal_group, float(rsi) - 10, float(rsi) + 10)).fetchone()
-
-            v3_rates = []
-            v3_notes = []
-            direct_total = int(direct_v3['total'] or 0)
-            similar_total = int(similar_v3['total'] or 0)
-            if direct_total >= 3:
-                direct_good = int(direct_v3['good'] or 0)
-                v3_rates.append((direct_good / direct_total * 100, 0.65, direct_total))
-                v3_notes.append(f"Historial directo: {direct_good}/{direct_total} consistentes")
-            elif direct_total:
-                v3_notes.append(f"Historial directo aún pequeño: {direct_total}/3")
-            # Exigimos al menos 10 comparables para que el agregado no parezca
-            # una probabilidad precisa basada en una muestra diminuta.
-            if similar_total >= 10:
-                similar_good = int(similar_v3['good'] or 0)
-                v3_rates.append((similar_good / similar_total * 100, 0.35, similar_total))
-                v3_notes.append(f"RSI y señal similares: {similar_good}/{similar_total}")
-            if v3_rates:
-                total_weight = sum(weight for _, weight, _ in v3_rates)
-                confidence = sum(rate * weight for rate, weight, _ in v3_rates) / total_weight
-                sample_size = sum(samples for _, _, samples in v3_rates)
-                confidence = max(5, min(99, confidence))
-                return {
-                    'available': True,
-                    'confidence': round(confidence, 1),
-                    'level': 'alta' if confidence >= 70 else 'media' if confidence >= 40 else 'baja',
-                    'notes': v3_notes,
-                    'sample_size': sample_size,
-                    'direct_history': direct_total,
-                    'source': 'prediction_ledger_v3',
-                }
-
-            # 1. Historial directo del ticker
-            direct = conn.execute("""
-                SELECT COUNT(*) as total,
-                       SUM(CASE WHEN outcome IN ('good_mild','good_strong') THEN 1 ELSE 0 END) as good,
-                       SUM(CASE WHEN outcome IN ('bad_mild','bad_severe') THEN 1 ELSE 0 END) as bad,
-                       AVG(change_pct_1d) as avg_change
-                FROM recommendations WHERE ticker=? AND verified=1
-            """, (ticker,)).fetchone()
-
-            # 2. Historial del sector
-            sector_data = conn.execute("""
-                SELECT COUNT(*) as total,
-                       SUM(CASE WHEN outcome IN ('good_mild','good_strong') THEN 1 ELSE 0 END) as good,
-                       AVG(change_pct_1d) as avg_change
-                FROM recommendations WHERE sector=? AND verified=1
-            """, (sector,)).fetchone() if sector else None
-
-            # 3. Historial de tickers con RSI similar (±10)
-            rsi_similar = conn.execute("""
-                SELECT COUNT(*) as total,
-                       SUM(CASE WHEN outcome IN ('good_mild','good_strong') THEN 1 ELSE 0 END) as good,
-                       AVG(change_pct_1d) as avg_change
-                FROM recommendations
-                WHERE verified=1 AND rsi BETWEEN ? AND ?
-            """, (rsi - 10, rsi + 10)).fetchone()
-
-            # Calcular confianza únicamente con evidencia verificada. Un 50%
-            # sin muestras parece una probabilidad real y era engañoso.
-            weighted_rates = []
-            notes = []
-
-            if direct and direct['total'] > 0:
-                direct_rate = (direct['good'] / direct['total']) * 100
-                weighted_rates.append((direct_rate, 0.6, direct['total']))
-                if direct['bad'] > direct['good']:
-                    notes.append(f"⚠️ {ticker} ha fallado {direct['bad']}/{direct['total']} veces")
-                elif direct['good'] > 0:
-                    notes.append(f"✅ {ticker} acertó {direct['good']}/{direct['total']} veces")
-
-            if sector_data and sector_data['total'] > 3:
-                sector_rate = (sector_data['good'] / sector_data['total']) * 100
-                weighted_rates.append((sector_rate, 0.3, sector_data['total']))
-                if sector_data['avg_change'] and sector_data['avg_change'] < -5:
-                    notes.append(f"⚠️ Sector '{sector}' con tendencia negativa")
-
-            if rsi_similar and rsi_similar['total'] > 5:
-                rsi_rate = (rsi_similar['good'] / rsi_similar['total']) * 100
-                weighted_rates.append((rsi_rate, 0.1, rsi_similar['total']))
-                if rsi_rate < 30:
-                    notes.append(f"⚠️ RSI ~{rsi:.0f} ha tenido baja precisión")
-
-            # Bonus/penalización por user feedback negativo
-            user_bad = conn.execute("""
-                SELECT COUNT(*) c FROM recommendations
-                WHERE ticker=? AND user_feedback='bad'
-            """, (ticker,)).fetchone()['c']
-            if not weighted_rates:
-                return {
-                    'available': False,
-                    'confidence': None,
-                    'level': 'no_disponible',
-                    'notes': ['Sin resultados verificados suficientes'],
-                    'sample_size': 0,
-                    'direct_history': direct['total'] if direct else 0,
-                }
-
-            total_weight = sum(weight for _, weight, _ in weighted_rates)
-            confidence = sum(rate * weight for rate, weight, _ in weighted_rates) / total_weight
-            sample_size = sum(samples for _, _, samples in weighted_rates)
-
-            if user_bad > 0:
-                confidence *= 0.7
-                notes.append(f"👎 {user_bad} feedback(s) negativos del usuario")
-
-            confidence = max(5, min(99, confidence))
-
-            level = 'alta' if confidence >= 70 else 'media' if confidence >= 40 else 'baja'
-
-            return {
-                'available': True,
-                'confidence': round(confidence, 1),
-                'level': level,
-                'notes': notes,
-                'sample_size': sample_size,
-                'direct_history': direct['total'] if direct else 0,
-            }
+            return historical_evidence(conn, ticker, signal, **context)
         finally:
             conn.close()
 
@@ -718,6 +562,7 @@ class AdaptiveLearner:
     def __init__(self, db_path: str = str(DB_PATH)):
         self.db = RecommendationDB(db_path)
         self.ledger = PredictionLedger(db_path)
+        self.failure_learner = FailureLearner(db_path) if FailureLearner else None
         self._last_decay = None
         logger.info("🧠 AdaptiveLearner inicializado.")
 
@@ -756,13 +601,85 @@ class AdaptiveLearner:
             return histories[symbol]
 
         summary = self.ledger.verify_due(provider, costs=CostPolicy())
+
+        # Procesar fracasos en failure_learner y ajustar pesos
+        if self.failure_learner:
+            try:
+                conn = self.db._get_conn()
+                try:
+                    recent_failures = conn.execute("""
+                        SELECT p.*, r.entry_price, r.exit_price, r.net_return,
+                               r.market_label, r.verified_at
+                        FROM predictions_v3 p
+                        JOIN prediction_results_v3 r USING(prediction_id)
+                        WHERE r.status = 'VERIFIED'
+                          AND r.market_label = 'COMPRA_FALLIDA'
+                          AND p.prediction_id NOT IN (
+                              SELECT prediction_id FROM failure_log
+                          )
+                    """).fetchall()
+
+                    for row in recent_failures:
+                        self.process_verification_result(dict(row), dict(row))
+                finally:
+                    conn.close()
+
+                self.failure_learner.expire_rules()
+            except Exception as e:
+                logger.error(f"Error procesando fracasos de verificación: {e}")
+
         logger.info(f"🧠 Verificación temporal completada: {summary}")
         return summary
 
+    def process_verification_result(self, prediction: dict, result: dict):
+        """
+        Procesa el resultado de verificación: si es fracaso (COMPRA_FALLIDA),
+        extrae causas, ajusta pesos y evalúa reglas de exclusión.
+        """
+        if not self.failure_learner:
+            return
+
+        label = result.get('market_label', '')
+        if label != 'COMPRA_FALLIDA':
+            return
+
+        try:
+            features = json.loads(prediction.get('features_json', '{}'))
+        except Exception:
+            features = {}
+
+        report = self.failure_learner.analyze_failure(
+            prediction_id=prediction.get('prediction_id', ''),
+            ticker=prediction.get('symbol', ''),
+            sector=features.get('sector', 'N/A'),
+            signal=prediction.get('signal', 'COMPRAR'),
+            scan_date=prediction.get('emitted_at', '')[:10],
+            entry_price=float(result.get('entry_price') or 0),
+            exit_price=float(result.get('exit_price') or 0),
+            features=features,
+            active_indicators=self._identify_active_indicators(features),
+            regime=features.get('regime', 'DESCONOCIDO'),
+        )
+
+        if report:
+            for ind in report.active_indicators:
+                self.db.adjust_weight(
+                    ind,
+                    report.penalty_factor,
+                    f'penalty_{report.severity.lower()}',
+                    report.ticker,
+                    report.change_pct,
+                )
+            logger.info(
+                f"🧠 Fracaso procesado: {report.ticker} {report.severity} ({report.change_pct}%), "
+                f"indicadores penalizados={len(report.active_indicators)}, "
+                f"regla={'#' + str(report.exclusion_rule_id) if report.exclusion_rule_created else 'N/A'}"
+            )
+
     def get_confidence(self, ticker: str, sector: str = '', rsi: float = 50,
-                       signal: str = '') -> dict:
-        """Obtiene el score de confianza para un ticker."""
-        return self.db.get_confidence_for_ticker(ticker, sector, rsi, signal)
+                       signal: str = '', **context) -> dict:
+        """Obtiene evidencia descriptiva comparable."""
+        return self.db.get_confidence_for_ticker(ticker, sector, rsi, signal, **context)
 
     def get_stats(self) -> dict:
         """Retorna estadísticas del learner."""

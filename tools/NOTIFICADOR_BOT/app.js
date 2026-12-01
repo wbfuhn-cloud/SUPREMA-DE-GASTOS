@@ -13,8 +13,8 @@ if (typeof MutationObserver !== 'undefined' && document.body) {
         }
         if (shouldUpdate && window.lucide) {
             observer.disconnect(); // Pausar para evitar loop infinito
-            try { 
-                lucide.createIcons(); 
+            try {
+                lucide.createIcons();
                 // Limpiar el atributo de los SVG generados para que no se vuelvan a procesar
                 document.querySelectorAll('svg[data-lucide]').forEach(svg => {
                     svg.removeAttribute('data-lucide');
@@ -158,14 +158,14 @@ function activateTab(tabId, button) {
 document.addEventListener("DOMContentLoaded", async () => {
     // 1. Actualizar estadísticas iniciales
     updateCacheStats();
-    
+
     // 2. Traer inmediatamente los resultados del servidor
     await fetchResults();
 
     // 3. Cargar estado de escaneo
     await checkScanStatus();
     startStatusPolling();
-    
+
     // 4. El programador del servidor decide cuándo escanear para no contaminar
     // la evidencia con datos fuera de sesión.
     // Cargar portafolio desde la API (sincronizado con el bot)
@@ -248,12 +248,23 @@ function renderValidationProgress(maturity) {
     const cards = items.map(([title, item = {}, unit]) => {
         const known = Number.isFinite(item.current) && Number.isFinite(item.required) && item.required > 0;
         const percent = known ? Math.min(100, Math.max(0, item.current / item.required * 100)) : 0;
-        return `<article class="validation-card ${item.approved ? 'passed' : ''}"><h3>${title}</h3><strong>${known ? `${number(item.current)} <small>/ ${number(item.required)}</small>` : 'Sin datos'}</strong><progress max="100" value="${percent}" aria-label="${title}"></progress><p>${item.approved ? 'Cumplido' : known ? `Faltan ${number(Math.max(0,item.required-item.current))} ${unit}` : 'Pendiente de evaluar'}</p></article>`;
+        const remaining = item.required - item.current;
+        const detail = item.approved ? 'Cumplido' : !known ? 'Sin evaluación registrada'
+            : remaining > 0 ? `${number(remaining)} por completar · ${unit}` : 'Revisar criterios de aprobación';
+        return `<article class="validation-card ${item.approved ? 'passed' : ''}"><h3>${title}</h3><strong>${known ? `${number(item.current)} <small>/ ${number(item.required)}</small>` : 'Sin datos'}</strong>${known ? `<progress max="100" value="${percent}" aria-label="${title}"></progress>` : ''}<p>${detail}</p></article>`;
     });
     const quality = evidence.data_quality || {};
-    cards.push(`<article class="validation-card ${quality.approved ? 'passed' : ''}"><h3>Calidad de datos</h3><strong>${quality.approved ? 'Aprobada' : 'Pendiente'}</strong><p>${Number.isFinite(quality.average) ? `Promedio ${(quality.average*100).toFixed(1)}% · ${number(quality.passing)} de ${number(quality.observed)} aptos` : 'Sin muestra actual'}</p><small>Se revisa frescura y calidad de las observaciones utilizadas.</small></article>`);
-    const approved = maturity.release_decision === 'APPROVED_FOR_PRODUCTION' || maturity.current_phase?.state === 'APROBADA';
-    cards.push(`<article class="validation-card ${approved ? 'passed' : ''}"><h3>Aprobación para producción</h3><strong>${approved ? 'Aprobada' : 'Pendiente'}</strong><p>${approved ? 'Liberación controlada' : 'Falta completar validación y revisión final'}</p><small>El avance no representa probabilidad de ganar.</small></article>`);
+    const qualityStatus = quality.approved === true ? 'Aprobada'
+        : quality.observed === 0 ? 'Sin muestra de cotizaciones'
+        : quality.signal_observations === 0 ? 'Sin señales elegibles'
+        : quality.approved === false ? 'Hay datos vencidos o con calidad insuficiente' : 'Sin evaluación registrada';
+    const qualityDetail = Number.isFinite(quality.average)
+        ? `Promedio ${(quality.average * 100).toFixed(1)}% · ${quality.passing ?? '—'} de ${quality.signal_observations ?? '—'} observaciones elegibles aptas`
+        : 'Sin promedio disponible';
+    cards.push(`<article class="validation-card ${quality.approved ? 'passed' : ''}"><h3>Calidad de datos</h3><strong>${qualityStatus}</strong><p>${qualityDetail}</p></article>`);
+    const approved = maturity.release_decision === 'APPROVED_FOR_PRODUCTION';
+    const releaseStatus = approved ? 'Aprobada' : maturity.next_step?.label || 'Sin diagnóstico de aprobación';
+    cards.push(`<article class="validation-card ${approved ? 'passed' : ''}"><h3>Aprobación para producción</h3><strong>${escapeHtml(releaseStatus)}</strong><p>${escapeHtml(maturity.next_step?.detail || '')}</p></article>`);
     return cards.join('');
 }
 
@@ -293,11 +304,11 @@ async function loadMaturityStatus() {
         const nextDetail = document.getElementById('maturity-next-detail');
         const notice = document.getElementById('maturity-notice');
         if (title) title.textContent = `Fase ${phase.number ?? '—'} · ${phase.name || 'Estado no disponible'}`;
-        if (solid) solid.textContent = `${solidity.label || 'Sin evaluar'} · ${solidity.score ?? 0}%`;
+        if (solid) solid.textContent = Number.isFinite(solidity.score) ? `${solidity.label || 'Sin evaluar'} · ${solidity.score}%` : 'Solidez sin datos';
         if (technical) technical.textContent = `${maturity.technical?.completed == null ? 'Sin evaluación completa' : `${maturity.technical.completed}/${maturity.technical.total ?? 12}`} · ${maturity.technical?.label || ''}`;
         if (evidenceEl) evidenceEl.textContent = qualityText;
-        if (paper) paper.textContent = `${sessions.current ?? 0}/${sessions.required ?? 60} sesiones · ${signals.current ?? 0}/${signals.required ?? 300} señales`;
-        if (next) next.textContent = maturity.next_step?.label || 'Completar gates pendientes';
+        if (paper) paper.textContent = `${sessions.current ?? '—'}/${sessions.required ?? '—'} sesiones · ${signals.current ?? '—'}/${signals.required ?? '—'} señales`;
+        if (next) next.textContent = maturity.next_step?.label || 'Siguiente requisito sin datos';
         if (nextDetail) nextDetail.textContent = maturity.next_step?.detail || '';
         if (notice) notice.textContent = `${maturity.notice || ''} Dinero real: ${solidity.real_money_enabled ? 'habilitado' : 'NO habilitado'}.`;
     } catch (error) {
@@ -307,7 +318,9 @@ async function loadMaturityStatus() {
         if (title) title.textContent = 'Fase no verificable';
         if (next) next.textContent = 'Restablecer el diagnóstico antes de avanzar';
         const updated = document.getElementById('validation-updated');
-        if (updated) updated.textContent = 'Sin conexión: los valores anteriores no están confirmados. Reintentando cada minuto.';
+        if (updated && !updated.textContent.startsWith('Sin actualización')) {
+            updated.textContent = `Sin actualización · ${updated.textContent}`;
+        }
         console.error('Error loading maturity status', error);
     } finally {
         maturityRequestPending = false;
@@ -358,37 +371,31 @@ if (btnFeedbackGood) btnFeedbackGood.addEventListener("click", () => submitStruc
 
 let adaptiveWorkerHeartbeat = null;
 
+let lastLearnerSuccess = null;
 function updateAdaptiveWorkerBanner(state, stats = {}) {
     const banner = document.getElementById('ai-worker-banner');
-    const stateEl = document.getElementById('ai-worker-state');
-    const detailEl = document.getElementById('ai-worker-detail');
-    const progressEl = document.getElementById('ai-worker-progress');
-    const timeEl = document.getElementById('ai-worker-time');
-    if (!banner || !stateEl || !detailEl || !progressEl || !timeEl) return;
-
-    const recommendations = Number(stats.total_recommendations || 0);
-    const pending = Number(stats.pending || 0);
-    const verified = Number(stats.verified || 0);
+    if (!banner) return;
+    const now = new Date();
+    const set = (id, value) => { document.getElementById(id).textContent = value; };
     banner.dataset.state = state;
-
-    if (state === 'offline') {
-        stateEl.textContent = 'DETENIDO O SIN CONEXIÓN';
-        detailEl.textContent = 'El servidor Python no responde. Abre o reinicia el servidor para continuar el monitoreo y el aprendizaje.';
-        progressEl.textContent = 'No se pueden consultar las predicciones';
-    } else if (verified > 0) {
-        stateEl.textContent = 'APRENDIZAJE ACTIVO';
-        detailEl.textContent = 'El servidor Python está trabajando y ya tiene resultados verificados. No cierres el servidor; puedes cerrar esta pestaña.';
-        progressEl.textContent = `${recommendations} registradas · ${pending} pendientes · ${verified} verificadas`;
-    } else if (pending > 0 || recommendations > 0) {
-        stateEl.textContent = 'TRABAJANDO · ESPERANDO RESULTADOS';
-        detailEl.textContent = 'El servidor Python está siguiendo predicciones todavía abiertas. No cierres el servidor; puedes cerrar esta pestaña.';
-        progressEl.textContent = `${recommendations} registradas · ${pending} pendientes · 0 verificadas`;
+    if (state === 'online') {
+        lastLearnerSuccess = now;
+        const count = (value, label) => Number.isInteger(value) ? value + ' ' + label : label + ' sin dato';
+        set('ai-worker-state', 'ESTADÍSTICAS DISPONIBLES');
+        set('ai-worker-detail', 'Consulta de predicciones completada.');
+        set('ai-worker-progress', [
+            count(stats.total_recommendations, 'registradas'),
+            count(stats.pending, 'en observación'),
+            count(stats.verified, 'verificadas')
+        ].join(' · '));
     } else {
-        stateEl.textContent = 'SERVIDOR CONECTADO · ESPERANDO PREDICCIONES';
-        detailEl.textContent = 'El proceso está disponible, pero aún no tiene predicciones auditables. Mantén abierto el servidor Python; puedes cerrar esta pestaña.';
-        progressEl.textContent = '0 registradas · 0 pendientes · 0 verificadas';
+        set('ai-worker-state', 'ESTADÍSTICAS SIN CONEXIÓN');
+        set('ai-worker-detail', lastLearnerSuccess ? 'Conteos de la última consulta exitosa.' : 'Predicciones sin consultar.');
+        if (!lastLearnerSuccess) set('ai-worker-progress', 'Sin estadísticas disponibles');
     }
-    timeEl.textContent = `Última comprobación: ${new Date().toLocaleTimeString()}`;
+    const clock = value => value.toLocaleString('es-MX', {timeZone: 'America/Mexico_City'});
+    const latest = lastLearnerSuccess ? clock(lastLearnerSuccess) : 'sin contacto previo';
+    set('ai-worker-time', 'Último intento · ' + clock(now) + ' · Último éxito · ' + latest + ' (CDMX)');
 }
 
 function startAdaptiveWorkerHeartbeat() {
@@ -441,24 +448,30 @@ async function loadLearnerStats() {
     const avgEl = document.getElementById('ai-avg-change');
     const verifiedEl = document.getElementById('ai-verified');
     const adjustmentsEl = document.getElementById('ai-adjustments');
-    [accuracyEl, avgEl, verifiedEl, adjustmentsEl].forEach(el => { if (el) el.textContent = '…'; });
     try {
         const res = await fetch(`${API_URL}/learner/stats`);
         const data = await res.json();
-        if (!res.ok || data.status !== 'ok') throw new Error(data.message || `HTTP ${res.status}`);
+        if (!res.ok || data.status !== 'ok' || !data.stats) throw new Error(data.message || `HTTP ${res.status}`);
         if (data.status === 'ok') {
             updateAdaptiveWorkerBanner('online', data.stats || {});
             const hasVerified = Number(data.stats.verified) > 0;
-            accuracyEl.textContent = hasVerified && data.stats.accuracy_pct !== null ? `${data.stats.accuracy_pct}%` : 'N/D';
-            
+            accuracyEl.textContent = hasVerified && Number.isFinite(data.stats.accuracy_pct) ? `${data.stats.accuracy_pct}%` : 'N/D';
+
             const avg = data.stats.avg_change_1d;
-            avgEl.textContent = hasVerified ? `${avg > 0 ? '+' : ''}${avg}%` : 'N/D';
+            avgEl.textContent = hasVerified && Number.isFinite(avg) ? `${avg > 0 ? '+' : ''}${avg}%` : 'N/D';
             avgEl.style.color = avg > 0 ? 'var(--success-color)' : (avg < 0 ? 'var(--danger-color)' : 'white');
-            
-            verifiedEl.textContent = data.stats.verified;
-            adjustmentsEl.textContent = data.stats.total_adjustments;
+
+            verifiedEl.textContent = data.stats.verified ?? 'Sin dato';
+            adjustmentsEl.textContent = data.stats.total_adjustments ?? 'Sin dato';
         }
 
+    } catch (error) {
+        updateAdaptiveWorkerBanner('offline');
+        console.error('Error loading learner stats', error);
+        return;
+    }
+
+    try {
         // Consultar estado de Machine Learning
         const mlRes = await fetch(`${API_URL}/ml/status`);
         const mlData = await mlRes.json();
@@ -472,10 +485,7 @@ async function loadLearnerStats() {
             accuracyEl.title = `Modelo no aprobado para producción: ${mlData.ml.degraded_reason || 'sin validación temporal'}. Se usa únicamente el motor heurístico.`;
         }
     } catch (e) {
-        console.error("Error loading learner stats", e);
-        updateAdaptiveWorkerBanner('offline');
-        [accuracyEl, avgEl, verifiedEl, adjustmentsEl].forEach(el => { if (el) el.textContent = 'Error'; });
-        showToast("No fue posible cargar las métricas de aprendizaje.", "error");
+        console.error("Error loading ML status", e);
     }
 }
 
@@ -509,27 +519,45 @@ async function loadTransparencyStatus() {
     }
 }
 
+let lastHistory = null;
+let historyRequest = 0;
 async function loadLearnerHistory() {
     const tbody = document.getElementById('ai-history-tbody');
     if (!tbody) return;
-    
-    tbody.innerHTML = `<tr><td colspan="6"><i data-lucide="loader" class="lucide-spin"></i> Cargando historial...</td></tr>`;
+
+    const requestId = ++historyRequest;
+    const form = document.getElementById('ai-history-filters');
+    const query = form ? new URLSearchParams(new FormData(form)).toString() : '';
+    tbody.innerHTML = '<tr><td colspan="6">Cargando historial…</td></tr>';
     try {
-        const form = document.getElementById('ai-history-filters');
-        const query = form ? new URLSearchParams(new FormData(form)).toString() : '';
         const res = await fetch(`${API_URL}/learner/history${query ? `?${query}` : ''}`);
         const data = await res.json();
-        if (data.status === 'ok') {
+        if (requestId !== historyRequest) return;
+        if (!res.ok || data.status !== 'ok' || !Array.isArray(data.history)) throw new Error('Historial no disponible');
+        if (data.history.length === 0) {
+            tbody.innerHTML = '<tr class="empty-row"><td colspan="6">No hay predicciones para estos filtros.</td></tr>';
+            lastHistory = {query, html: tbody.innerHTML, checkedAt: new Date()};
+            return;
+        }
+        {
             tbody.innerHTML = '';
-            if (data.history.length === 0) {
-                tbody.innerHTML = `<tr class="empty-row"><td colspan="6">No hay historial verificado aún.</td></tr>`;
-                return;
-            }
-            
+
             data.history.forEach(row => {
                 const tr = document.createElement('tr');
                 const outcome = row.outcome;
-                let evalBadge = "neutro", evalText = "Pendiente";
+                let evalBadge = "neutro", evalText = "Estado sin datos";
+                if (row.status === 'PENDING') {
+                    const missingPrices = {
+                        MISSING_ENTRY_PRICE: 'Falta precio de entrada',
+                        MISSING_EXIT_PRICE: 'Falta precio de cierre',
+                        MISSING_ENTRY_AND_EXIT_PRICES: 'Faltan precios de entrada y cierre'
+                    };
+                    evalText = missingPrices[row.resolution_reason] ||
+                        (row.evaluation_due === true ? 'Plazo cumplido · Por evaluar' : 'En observación');
+                    if (row.due_session) evalText += ` · sesión ${row.due_session}`;
+                } else if (row.status === 'VERIFIED') {
+                    evalText = 'Verificada';
+                }
                 if (outcome === 'COMPRA_EXITOSA' || outcome === 'SALIDA_CORRECTA') {
                     evalBadge = "alta"; evalText = "🟢 Acertó";
                 } else if (outcome === 'COMPRA_FALLIDA' || outcome === 'SALIDA_INCORRECTA') {
@@ -539,24 +567,36 @@ async function loadLearnerHistory() {
                 } else if (outcome === 'NEUTRAL') {
                     evalText = "Neutral";
                 }
-                
-                const change = row.change_pct_1d !== null ? `${row.change_pct_1d > 0 ? '+' : ''}${row.change_pct_1d.toFixed(2)}%` : '--';
+
+                const change = Number.isFinite(row.change_pct_1d) ? `${row.change_pct_1d > 0 ? '+' : ''}${row.change_pct_1d.toFixed(2)}%` : '—';
                 const changeColor = row.change_pct_1d > 0 ? 'var(--success-color)' : (row.change_pct_1d < 0 ? 'var(--danger-color)' : 'white');
-                
+
                 tr.innerHTML = `
                     <td>${new Date(row.scan_date).toLocaleString()} · ${row.horizon_sessions}s</td>
                     <td><strong>${row.ticker}</strong></td>
                     <td>${row.score.toFixed(1)}</td>
-                    <td>$${row.price_at_rec.toFixed(2)}</td>
+                    <td>${Number.isFinite(row.price_at_rec) ? '$' + row.price_at_rec.toFixed(2) : '—'}</td>
                     <td style="color:${changeColor}; font-weight:bold;">${change}</td>
-                    <td><span class="badge ${evalBadge}">${evalText}</span></td>
+                    <td><span class="badge ${evalBadge}">${escapeHtml(evalText)}</span></td>
                 `;
                 tbody.appendChild(tr);
             });
+            const verifiedCount = data.history.filter(row => row.status === 'VERIFIED').length;
+            const irrecoverableCount = data.history.filter(row => row.status === 'IRRECOVERABLE').length;
+            const summary = document.createElement('tr');
+            summary.innerHTML = `<td colspan="6">Registros mostrados · ${data.history.length} · Verificados · ${verifiedCount} · Irrecuperables · ${irrecoverableCount}</td>`;
+            tbody.appendChild(summary);
         }
+        lastHistory = {query, html: tbody.innerHTML, checkedAt: new Date()};
     } catch (e) {
+        if (requestId !== historyRequest) return;
         console.error("Error loading learner history", e);
-        tbody.innerHTML = `<tr><td colspan="6" style="color:var(--danger-color)">Error al cargar historial</td></tr>`;
+        if (lastHistory?.query === query) {
+            const stamp = lastHistory.checkedAt.toLocaleString('es-MX', {timeZone: 'America/Mexico_City'});
+            tbody.innerHTML = `<tr><td colspan="6">Actualización fallida · Historial guardado del ${stamp} (CDMX)</td></tr>${lastHistory.html}`;
+        } else {
+            tbody.innerHTML = '<tr><td colspan="6">Error al cargar historial</td></tr>';
+        }
     }
 }
 
@@ -591,12 +631,12 @@ async function handleAddPortfolio() {
     const ticker = portTicker.value.trim().toUpperCase();
     const qty = parseFloat(portQty.value);
     const price = parseFloat(portPrice.value);
-    
+
     if (!ticker || !Number.isFinite(qty) || !Number.isFinite(price) || qty <= 0 || price <= 0) {
         showToast("Indica ticker, cantidad y precio de compra mayores que cero.", "error");
         return;
     }
-    
+
     btnAddPortfolio.disabled = true;
     try {
         const response = await fetch(`${API_URL}/portfolio/update`, {
@@ -650,6 +690,55 @@ function renderPortfolioSnapshot(portfolio) {
     if (totalCountEl) totalCountEl.textContent = `${entries.length} activos`;
 }
 
+function renderPortfolioResearch(report) {
+    const panel = document.getElementById('portfolio-research-content');
+    if (!panel) return;
+    if (!report) {
+        panel.textContent = 'Estadísticas de cartera no disponibles.';
+        return;
+    }
+    const mxn = new Intl.NumberFormat('es-MX', {style: 'currency', currency: 'MXN', currencyDisplay: 'code'});
+    const money = n => Number.isFinite(n) ? mxn.format(n) : '—';
+    const pct = n => Number.isFinite(n) ? n.toFixed(2) + '%' : '—';
+    const interval = range => Array.isArray(range) ? range.map(money).join(' a ') : '—';
+    const positions = Object.entries(report.positions || {}).map(([ticker, item]) => `
+        <details>
+            <summary>${escapeHtml(ticker)}${item.leveraged ? ' · Apalancado' : ''} · ${money(item.value_mxn)} · ${pct(item.weight_pct)}</summary>
+            <p>${escapeHtml(item.status)}${item.quote_stale ? ' · Cotización vencida' : ''}</p>
+            ${Number.isFinite(item.quantity) ? `<p>Cantidad · ${item.quantity} · Costo registrado por unidad · ${item.registered_unit_cost ?? '—'} ${escapeHtml(item.currency)}</p>` : ''}
+            ${item.quote_date ? `<p>Fecha del precio · ${escapeHtml(item.quote_date)}</p>` : ''}
+            ${item.valuation_fx_date ? `<p>Tipo de cambio aplicado · ${item.valuation_fx_rate.toFixed(4)} MXN/USD · ${escapeHtml(item.valuation_fx_date)}</p>` : ''}
+            ${Object.entries(item.horizons || {}).map(([days, h]) => `
+                <h4>${escapeHtml(days)} sesiones · ${h.observations} escenarios históricos</h4>
+                ${h.mean_winner ? `<p><strong>Mayor resultado neto medio · ${escapeHtml(h.mean_winner)}</strong>${h.advantage_mxn >= 0.01 ? ` · ${money(h.advantage_mxn)} por encima de ${escapeHtml(h.runner_up)}` : ''}</p>
+                <p>Menor pérdida media en el peor 5% · <strong>${escapeHtml(h.risk_winner)}</strong></p>` : ''}
+                <div class="table-responsive"><table class="data-table"><thead><tr>
+                    <th>Alternativa</th><th>Diferencia media vs. mantener</th><th>Intervalo 95% de la media</th><th>Pérdida media en el peor 5%</th><th>Cambio de pérdida vs. mantener</th>
+                </tr></thead><tbody>
+                    ${h.alternatives.map(a => `<tr><td>${escapeHtml(a.action)}</td><td>${money(a.mean_delta_mxn)}</td><td>${interval(a.mean_ci95_mxn)}</td><td>${money(a.tail_loss_mxn)}</td><td>${money(a.tail_loss_delta_mxn)}</td></tr>`).join('')}
+                </tbody></table></div>
+                <p><strong>Fourier</strong> · ${escapeHtml(h.fourier.status)} · ${h.fourier.observations} pruebas cronológicas
+                    ${Number.isFinite(h.fourier.period_sessions) ? ` · ciclo ${h.fourier.period_sessions.toFixed(1)} sesiones · estabilidad ${pct(h.fourier.period_phase_stability == null ? null : h.fourier.period_phase_stability * 100)}` : ''}</p>
+                <p>Mejora neta frente al modelo base · intervalo 95% · ${interval(h.fourier.net_vs_base_ci95_mxn)}</p>
+            `).join('')}
+        </details>`).join('');
+    panel.innerHTML = `
+        <p><strong>${escapeHtml(report.status)}</strong> · ${money(report.value_mxn)} en posiciones registradas</p>
+        <p>${escapeHtml(report.reconciliation)}</p>
+        ${report.observations ? `
+            <p>${escapeHtml(report.start_date)} a ${escapeHtml(report.end_date)} · ${report.observations} rendimientos comunes</p>
+            <p>Mayor peso · ${pct(report.largest_weight_pct)} · Volatilidad anualizada · ${pct(report.annual_volatility_pct)} · Caída máxima histórica con pesos actuales · ${pct(report.max_drawdown_pct)}</p>
+            <p>Pérdida media en el peor 5% de los días · ${money(report.tail_loss_1d_mxn)} · Costo simulado de venta · ${report.assumed_sale_cost_bps} puntos base</p>
+        ` : ''}
+        ${report.correlations ? `<details><summary>Correlaciones de rendimientos diarios en MXN</summary>
+            <div class="table-responsive"><table class="data-table">
+                <thead><tr><th>Activo</th>${Object.keys(report.correlations).map(k => `<th>${escapeHtml(k)}</th>`).join('')}</tr></thead>
+                <tbody>${Object.entries(report.correlations).map(([k, row]) => `<tr><th>${escapeHtml(k)}</th>
+                    ${Object.keys(report.correlations).map(j => `<td>${Number.isFinite(row[j]) ? row[j].toFixed(2) : '—'}</td>`).join('')}</tr>`).join('')}</tbody>
+            </table></div></details>` : ''}
+        ${positions}`;
+}
+
 async function analyzePortfolio() {
     if (!portfolioTbody) return;
     const hasVisibleHoldings = Boolean(portfolioTbody.querySelector('tr[data-portfolio-snapshot], tr[data-portfolio-analyzed]'));
@@ -657,13 +746,14 @@ async function analyzePortfolio() {
     if (!hasVisibleHoldings) {
         portfolioTbody.innerHTML = `<tr><td colspan="6" style="text-align:center; padding: 28px; color:var(--text-secondary);"><i class="fa-solid fa-spinner fa-spin" style="margin-right:8px; color:var(--primary-color)"></i> Analizando Cartera en tiempo real...</td></tr>`;
     }
-    
+
     try {
         const res = await fetch(`${API_URL}/portfolio/analyze`);
         const data = await res.json();
         if (!res.ok) throw new Error(data.message || `HTTP ${res.status}`);
-        
+
         if (data.status === 'ok') {
+            renderPortfolioResearch(data.statistics);
             portfolioTbody.innerHTML = '';
             const totalCountEl = document.getElementById('port-total-count');
             const totalPlEl = document.getElementById('port-total-pl');
@@ -676,7 +766,7 @@ async function analyzePortfolio() {
             }
 
             if (totalCountEl) totalCountEl.textContent = `${data.results.length} activos`;
-            
+
             let totalPlUsd = 0;
             let totalCostUsd = 0;
             let hasValidCost = false;
@@ -709,7 +799,7 @@ async function analyzePortfolio() {
                     if (verdictUpper.includes("COMPRA") || verdictUpper.includes("AUMENTA")) badgeClass = "alta";
                     else if (verdictUpper.includes("MANTEN") || verdictUpper.includes("MEDIA")) badgeClass = "moderado";
                     else if (verdictUpper.includes("VENTA") || verdictUpper.includes("EVITAR") || verdictUpper.includes("REDUCIR")) badgeClass = "evitar";
-                    
+
                     const plPct = Number(row.pl_pct) || 0;
                     const plVal = Number(row.pl_val) || 0;
                     const plMxn = Number(row.pl_mxn) || 0;
@@ -747,6 +837,7 @@ async function analyzePortfolio() {
                             <div style="display:flex; flex-direction:column; gap:4px; max-width:320px;">
                                 <span class="portfolio-signal ${escapeHtml(positionStatus.color)}">${escapeHtml(positionStatus.label)}</span>
                                 <strong class="portfolio-action-summary">${escapeHtml(positionStatus.summary || positionStatus.reason)}</strong>
+                                ${Object.entries(data.statistics?.positions?.[row.ticker]?.horizons || {}).filter(([, h]) => h.mean_winner).map(([days, h]) => `<p><b>${escapeHtml(days)} sesiones · ${escapeHtml(h.mean_winner)}</b> por resultado histórico medio</p>`).join('')}
                                 <span class="portfolio-signal-reason">${escapeHtml(positionStatus.reason)}${positionStatus.confidence ? ` · Confianza ${escapeHtml(positionStatus.confidence)}` : ''}</span>
                                 ${tradingGuide(row, row.entry_price)}
                                 ${positionStatus.monitoring_note ? `<span class="portfolio-monitoring-note">${escapeHtml(positionStatus.monitoring_note)}</span>` : ''}
@@ -851,9 +942,9 @@ async function removePortfolioItem(ticker) {
         const response = await fetch(`${API_URL}/portfolio/config`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ 
-                action: 'remove', 
-                ticker: ticker 
+            body: JSON.stringify({
+                action: 'remove',
+                ticker: ticker
             })
         });
         const data = await response.json();
@@ -883,7 +974,7 @@ async function checkScanStatus() {
         const res = await fetch(`${API_URL}/scan/status`, { signal: AbortSignal.timeout(10000) });
         if (!res.ok) throw new Error(`Estado HTTP ${res.status}`);
         const data = await res.json();
-        
+
         const automation = data.automation || {};
         const autoLabel = document.getElementById('auto-scan-label');
         if (autoLabel) {
@@ -892,11 +983,11 @@ async function checkScanStatus() {
             const compute = automation.compute || {};
             const backend = compute.backend ? ` · cálculo ${String(compute.backend).toUpperCase()}` : '';
             autoLabel.classList.toggle('worker-offline', !automation.worker_active);
-            autoLabel.innerHTML = `<i class="fa-solid fa-robot"></i> IA AUTOMÁTICA · ${state} · ${market}${backend}`;
+            autoLabel.textContent = `Escáner · ${state.toLowerCase()} · ${market}${backend}`;
             const gpu = compute.gpu?.available ? ` GPU detectada: ${compute.gpu.name}; modelo actual no compatible con CUDA.` : '';
             autoLabel.title = `${automation.schedule || 'Programador automático del servidor'}.${gpu}`;
         }
-        
+
         if (!data.is_scanning && isScanning) {
             // Scan just finished
             isScanning = false;
@@ -909,9 +1000,12 @@ async function checkScanStatus() {
              if (data.results_count > 0) {
                  await fetchResults();
              }
+        } else if (data.generated_at_utc && data.generated_at_utc === lastResultsGeneratedAt) {
+            renderScanTimestamp();
         }
     } catch (e) {
         console.error("Error checking status", e);
+        renderScanTimestamp(true);
         const autoLabel = document.getElementById('auto-scan-label');
         if (autoLabel) {
             autoLabel.classList.add('worker-offline');
@@ -931,30 +1025,36 @@ async function fetchResults() {
         const res = await fetch(`${API_URL}/scan/results`, { signal: controller.signal });
         if (!res.ok) throw new Error(`Resultados HTTP ${res.status}`);
         const data = await res.json();
+        if (data.status !== 'ok' || !Array.isArray(data.results)) throw new Error('Escaneo sin respuesta válida');
         clearTimeout(timeoutId);
-        
+
         allResults = data.results || [];
         lastResultsGeneratedAt = data.generated_at_utc || null;
         topHighVolatility = data.top_10_high_volatility || [];
         dailyGems = data.daily_gems || [];
         updateMarketContext(data.market_context);
         renderTables();
+        renderScanTimestamp();
         await loadMaturityStatus();
     } catch (e) {
         clearTimeout(timeoutId);
         console.error("Error fetching results", e);
-        if (e.name === 'AbortError') {
-            const errDiv = document.createElement('div');
-            errDiv.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%, -50%);background:#1f2937;color:#f87171;padding:20px;border-radius:12px;z-index:9999;box-shadow:0 10px 25px rgba(0,0,0,0.5);text-align:center;';
-            errDiv.innerHTML = `<h3><i class="fa-solid fa-triangle-exclamation"></i> Timeout</h3>
-                                <p>Servidor disponible, motor de Bolsa no responde a /api/scan/results en 5s.</p>
-                                <button onclick="location.reload()" class="btn primary-btn" style="margin-top:15px">Reintentar</button>`;
-            document.body.appendChild(errDiv);
-        }
+        renderScanTimestamp(true);
     } finally {
         clearTimeout(timeoutId);
         resultsRequestPending = false;
     }
+}
+
+function renderScanTimestamp(failed = false) {
+    const status = document.getElementById('scan-results-timestamp');
+    if (!status) return;
+    const date = lastResultsGeneratedAt ? new Date(lastResultsGeneratedAt) : null;
+    const stamp = date && Number.isFinite(date.getTime())
+        ? date.toLocaleString('es-MX', {timeZone: 'America/Mexico_City'}) + ' (CDMX)'
+        : 'fecha sin registrar';
+    const result = allResults.length ? `Escaneo guardado · ${stamp}` : 'Sin resultados disponibles';
+    status.textContent = failed ? `Actualización fallida · ${result}` : result;
 }
 
 // UI Rendering
@@ -1035,7 +1135,75 @@ function tradingGuide(row, entryPrice = null) {
     </div>`;
 }
 
-function renderGBMCards(container, items) {
+function scannerState(row) {
+    const state = row.Fusion_Horizons?.swing?.state || row.Signal_State;
+    return ['COMPRAR', 'ESPERAR', 'MANTENER', 'REDUCIR', 'SALIR', 'SIN SEÑAL'].includes(state)
+        ? state : 'REQUIERE NUEVO ESCANEO';
+}
+
+function formatPercent(value, decimals = 2) {
+    return hasNumericValue(value) ? `${Number(value).toFixed(decimals)}%` : 'N/D';
+}
+
+function comparableHistory(row) {
+    const evidence = row.Historical_Evidence;
+    if (evidence?.evidence_version !== 'scoped_history_v1') {
+        return { summary: 'Historial por calcular', notes: [] };
+    }
+    const count = evidence.sample_size ?? row.AI_Sample_Size;
+    const notes = Array.isArray(evidence.notes) ? evidence.notes : [];
+    if (!Number.isInteger(count) || count < 0) {
+        return { summary: 'Historial por calcular', notes };
+    }
+    if (row.AI_Confidence_Available === true && hasNumericValue(row.AI_Confidence)) {
+        return { summary: `${formatPercent(row.AI_Confidence, 1)} · n=${count}`, notes };
+    }
+    return { summary: count === 1 ? '1 periodo comparable' : `${count} periodos comparables`, notes };
+}
+
+function computeFallbackViability(row) {
+    if (row && Number.isFinite(row.Viability_Pct)) return row.Viability_Pct;
+    if (!row) return 50.0;
+    // Heurística matemática determinista si Viability_Pct no vino del backend
+    if (row.Is_Leveraged) return 32.5; // Drag cap por decaimiento estructural
+    let base = 50.0;
+    const rsi = Number(row.RSI);
+    if (Number.isFinite(rsi)) {
+        if (rsi < 30) base += 8.0;
+        else if (rsi > 70) base -= 15.0;
+        else if (rsi >= 40 && rsi <= 60) base += 2.0;
+    }
+    const score = Number(row.Score);
+    if (Number.isFinite(score)) {
+        base += (score - 50.0) * 0.25;
+    }
+    const signal = String(row.Signal_State || row.Decision || '').toUpperCase();
+    if (signal.includes('COMPRA') || signal.includes('ENTRADA')) base += 6.0;
+    else if (signal.includes('VENTA') || signal.includes('SALIDA') || signal.includes('EVITAR')) base -= 12.0;
+    return Math.min(85.0, Math.max(10.0, Number(base.toFixed(1))));
+}
+
+function renderViabilityBar(row) {
+    const pct = computeFallbackViability(row);
+    const band = row.Viability_Band || (pct >= 60 ? '🟡 ALTA' : pct >= 45 ? '🟠 MODERADA' : pct >= 30 ? '🔴 BAJA' : '⛔ MUY BAJA');
+    const colorClass = pct >= 60 ? 'alta' : (pct >= 45 ? 'moderada' : 'baja');
+    const colorHex = pct >= 65 ? '#10B981' : (pct >= 45 ? '#F59E0B' : '#EF4444');
+    const reco = row.Viability_Recommendation ? ` · ${escapeHtml(row.Viability_Recommendation)}` : '';
+
+    return `
+        <div class="viability-bar-container" title="Probabilidad estimada de viabilidad de compra: ${pct.toFixed(1)}%">
+            <div class="viability-bar-header">
+                <span><i class="fa-solid fa-chart-line"></i> Viabilidad de Compra</span>
+                <span class="viability-pct-text" style="color: ${colorHex};">${pct.toFixed(1)}% <small style="font-size:10px; font-weight:600;">(${escapeHtml(band)}${reco})</small></span>
+            </div>
+            <div class="viability-bar-track">
+                <div class="viability-bar-fill ${colorClass}" style="width: ${Math.min(100, Math.max(5, pct))}%;"></div>
+            </div>
+        </div>
+    `;
+}
+
+function renderGBMCards(container, items, showRealizedVolatility = false) {
     if (!container) return;
     container.innerHTML = "";
     if (!items || items.length === 0) {
@@ -1047,13 +1215,13 @@ function renderGBMCards(container, items) {
         const card = document.createElement("div");
         card.className = "gbm-stock-card";
         card.onclick = (event) => { if (!event.target.closest('details')) selectTicker(row, card); };
-        
-        const badgeClass = getBadgeClass(row.Viabilidad);
-        const vol = row.Volatility_Percent ? `${row.Volatility_Percent.toFixed(2)}%` : '0%';
+
+        const badgeClass = getBadgeClass(scannerState(row));
+        const vol = showRealizedVolatility
+            ? `Vol. anualizada (20 días) ${formatPercent(row.Realized_Volatility_20d_Pct)}`
+            : `ATR / precio ${formatPercent(row.Volatility_Percent)}`;
         const levWarning = row.Is_Leveraged ? '<span class="badge evitar" style="font-size:9px;margin-left:4px;">APALANCADO</span>' : '';
-        const hasAiConfidence = row.AI_Confidence_Available === true && hasNumericValue(row.AI_Confidence);
-        const aiConf = hasAiConfidence ? `${Number(row.AI_Confidence).toFixed(0)}%` : 'N/D';
-        const aiConfClass = !hasAiConfidence ? 'neutro' : (row.AI_Confidence > 75) ? 'alta' : (row.AI_Confidence > 50) ? 'media' : 'baja';
+        const history = comparableHistory(row);
         const dataStatus = quoteStatus(row);
 
         card.innerHTML = `
@@ -1064,20 +1232,18 @@ function renderGBMCards(container, items) {
                 </div>
                 <div class="gbm-price-block">
                     <div class="gbm-price">$${row.Price.toFixed(2)}</div>
-                    <div class="gbm-change ${(row.Volatility_Percent || 0) >= 0 ? 'pos' : 'neg'}">
-                        ${(row.Volatility_Percent || 0) >= 0 ? '▲' : '▼'} ${vol}
-                    </div>
+                    <div class="gbm-change">${vol}</div>
                 </div>
             </div>
 
             <div class="gbm-card-metrics">
                 <div class="gbm-metric-item">
-                    <span>Viabilidad</span>
-                    <span><span class="badge ${badgeClass}">${row.Viabilidad}</span></span>
+                    <span>Señal del sistema</span>
+                    <span><span class="badge ${badgeClass}">${escapeHtml(scannerState(row))}</span></span>
                 </div>
                 <div class="gbm-metric-item">
-                    <span>Confianza IA</span>
-                    <span><span class="ml-confidence-pill ${aiConfClass}">${aiConf}</span></span>
+                    <span>Historial comparable (5 sesiones)</span>
+                    <span class="ml-confidence-pill neutro" title="${escapeHtml(history.notes.join(' '))}">${escapeHtml(history.summary)}</span>
                 </div>
                 <div class="gbm-metric-item">
                     <span>RSI</span>
@@ -1089,8 +1255,11 @@ function renderGBMCards(container, items) {
                 </div>
             </div>
 
-            <div style="font-size: 11px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-top: 4px; border-top: 1px solid var(--glass-border);">
-                <i class="fa-solid fa-circle-info" style="color: #0052FF;"></i> ${row.Nota || 'Sugerencia de entrada IA'}
+            ${renderViabilityBar(row)}
+
+            <div class="stock-note">
+                <strong>Nota técnica</strong>
+                <span>${escapeHtml(row.Nota || 'Sin nota disponible')}</span>
             </div>
             <div class="data-freshness ${dataStatus.cssClass}" title="${escapeHtml(dataStatus.detail)}">
                 ${dataStatus.label} · ${escapeHtml(dataStatus.detail)}
@@ -1102,12 +1271,56 @@ function renderGBMCards(container, items) {
     });
 }
 
+function mediumVolatilityRanking(rows) {
+    const eligible = rows.filter(row => row.Ticker && !row.Is_Leveraged &&
+        row.Realized_Volatility_20d_Pct != null &&
+        String(row.Realized_Volatility_20d_Pct).trim() !== '' &&
+        Number.isFinite(Number(row.Realized_Volatility_20d_Pct)) && Number(row.Realized_Volatility_20d_Pct) >= 0
+    ).sort((a, b) => a.Realized_Volatility_20d_Pct - b.Realized_Volatility_20d_Pct || a.Ticker.localeCompare(b.Ticker));
+    if (eligible.length < 3) return [];
+    const values = eligible.map(row => Number(row.Realized_Volatility_20d_Pct));
+    function quantile(fraction) {
+        const pos = (values.length - 1) * fraction;
+        const low = Math.floor(pos);
+        return values[low] + (pos - low) * (values[Math.ceil(pos)] - values[low]);
+    }
+    const lower = quantile(1 / 3);
+    const upper = quantile(2 / 3);
+    return eligible.filter(row => row.Realized_Volatility_20d_Pct >= lower && row.Realized_Volatility_20d_Pct <= upper)
+        .sort((a, b) => b.Realized_Volatility_20d_Pct - a.Realized_Volatility_20d_Pct || a.Ticker.localeCompare(b.Ticker)).slice(0, 10);
+}
+
+function renderMediumVolatility(filtered) {
+    const day = new Intl.DateTimeFormat('es-MX', {timeZone: 'America/Mexico_City'});
+    const stamp = new Date(lastResultsGeneratedAt || NaN);
+    const today = Number.isFinite(stamp.getTime()) && day.format(stamp) === day.format(new Date());
+    const ranking = today ? mediumVolatilityRanking(allResults) : [];
+    const visible = ranking.filter(row => filtered.includes(row));
+    const cards = document.getElementById('medium-cards');
+    const table = document.getElementById('medium-table');
+    document.getElementById('medium-status').textContent = !today ? 'Sin escaneo fechado hoy.' :
+        !ranking.length ? 'Sin clasificación. Se necesitan al menos tres instrumentos sin apalancamiento con volatilidad calculada.' :
+        !visible.length ? 'Ninguna coincidencia con los filtros.' : 'Escaneo del ' + day.format(stamp) + ' · Precios sin vigencia confirmada: ' + visible.filter(row => row.Quote?.is_stale !== false).length + ' de ' + visible.length;
+    cards.style.display = visible.length && currentViewMode === 'cards' ? 'grid' : 'none';
+    table.style.display = visible.length && currentViewMode === 'table' ? 'block' : 'none';
+    renderGBMCards(cards, visible, true);
+    const body = table.querySelector('tbody');
+    body.replaceChildren();
+    visible.forEach(row => {
+        const tr = body.insertRow();
+        for (const value of [ranking.indexOf(row) + 1, row.Ticker, formatPercent(row.Realized_Volatility_20d_Pct), scannerState(row)]) {
+            tr.insertCell().textContent = value;
+        }
+        tr.onclick = () => selectTicker(row, tr);
+    });
+}
+
 function renderTables() {
     // v2.7.1: si faltan los tbody (HTML parcial), no tumbar el visor
     if (!volatilityTableBody || !gemsTableBody) return;
     const filter = filterViability.value;
     const search = searchTicker.value.toUpperCase();
-    
+
     let filtered = allResults;
     if (filter !== "TODAS") {
         filtered = filtered.filter(r => r.Viabilidad === filter);
@@ -1115,11 +1328,13 @@ function renderTables() {
     if (search) {
         filtered = filtered.filter(r => r.Ticker.toUpperCase().includes(search));
     }
-    
+
+
+    renderMediumVolatility(filtered);
 
     // Volatility Table (Sorted by Viability then Volatility)
     volatilityTableBody.innerHTML = "";
-    
+
     const viabilityPriority = {
         "🟢 EXCELENTE": 100,
         "🟡 BUENA": 80,
@@ -1137,9 +1352,9 @@ function renderTables() {
         if (pA !== pB) return pB - pA;
         return (b.Volatility_Percent || 0) - (a.Volatility_Percent || 0);
     }).slice(0, 10);
-    
+
     // Render GBM Cards
-    renderGBMCards(document.getElementById('volatility-cards-container'), volSorted);
+    renderGBMCards(document.getElementById('volatility-cards-container'), volSorted, true);
 
     // Alertas Críticas (TSLA)
     updateTslaMonitor();
@@ -1149,21 +1364,28 @@ function renderTables() {
         volSorted.forEach(row => {
             const tr = document.createElement("tr");
             tr.onclick = () => selectTicker(row, tr);
-            
-            const badgeClass = getBadgeClass(row.Viabilidad);
-            const vol = row.Volatility_Percent ? `${row.Volatility_Percent.toFixed(2)}%` : '0%';
-            
+
+            const badgeClass = getBadgeClass(scannerState(row));
+            const vol = formatPercent(row.Realized_Volatility_20d_Pct);
+            const history = comparableHistory(row);
+            const viabPct = computeFallbackViability(row);
+            const viabBand = row.Viability_Band || (viabPct >= 60 ? 'ALTA' : viabPct >= 45 ? 'MODERADA' : 'BAJA');
+            const viabColor = viabPct >= 60 ? '#10B981' : (viabPct >= 45 ? '#F59E0B' : '#EF4444');
+            const viabReco = row.Viability_Recommendation ? ` (${escapeHtml(row.Viability_Recommendation)})` : '';
+
             const levWarning = row.Is_Leveraged ? '<span class="badge evitar" style="font-size:9px;margin-left:4px;">APALANCADO</span>' : '';
             tr.innerHTML = `
                 <td><strong>${row.Ticker}${levWarning}</strong>${tradingGuide(row)}</td>
                 <td>$${(row.Price || 0).toFixed(2)} <br><small style="color:var(--text-secondary)">$${row.Price_MXN?.toFixed(2) || 'N/A'} MXN</small></td>
                 <td style="color: var(--warning-color); font-weight: bold;">${vol}</td>
-                <td><span class="badge ${badgeClass}">${row.Viabilidad}</span></td>
+                <td><span class="badge ${badgeClass}">${escapeHtml(scannerState(row))}</span>
+                    <div style="font-size: 11px; font-weight: 700; color: ${viabColor}; margin-top: 4px;">Viabilidad: ${viabPct.toFixed(1)}% <small style="font-size:9px;opacity:0.85;">${escapeHtml(viabBand)}${viabReco}</small></div>
+                </td>
                 <td>$${row.ATR_MXN?.toFixed(2) || '0'} MXN</td>
                 <td>${row.RSI}</td>
                 <td>
-                    ${row.AI_Confidence_Available === true && hasNumericValue(row.AI_Confidence) ? `<span style="font-size:10px;color:var(--accent-color)">[Histórico:${Number(row.AI_Confidence).toFixed(0)}% · n=${row.AI_Sample_Size || 0}]</span> ` : '<span style="font-size:10px;color:var(--text-secondary)">[Histórico: N/D]</span> '}
-                    <span style="max-width: 150px; overflow: hidden; text-overflow: ellipsis; display:inline-block; vertical-align:middle;">${row.Nota || ''}</span>
+                    <span style="font-size:10px;color:var(--text-secondary)" title="${escapeHtml(history.notes.join(' '))}">Historial: ${escapeHtml(history.summary)}</span>
+                    <span class="stock-note-text">${escapeHtml(row.Nota || '')}</span>
                 </td>
             `;
             volatilityTableBody.appendChild(tr);
@@ -1173,28 +1395,27 @@ function renderTables() {
     // Gems Table (Breakout Hunters)
     gemsTableBody.innerHTML = "";
     console.log("Total de resultados para filtrar gemas:", allResults.length);
-    // Filter for gems: Vol_Ratio > 1.1, MACD bullish, Cap < 100B, AND RSI between 30 and 65 (Not overbought)
-    // NOTE: Leveraged ETFs (SOXS, SOXL, TQQQ, etc.) are EXCLUDED because their
-    // structural decay makes technical analysis unreliable for long positions.
-    // La API aplica la misma regla canónica usada por Telegram.
-    const gems = [...dailyGems];
-    
-    console.log("Gemas encontradas:", gems.length);
+    const gems = dailyGems.filter(row => (filter === 'TODAS' || row.Viabilidad === filter) && row.Ticker.toUpperCase().includes(search));
+    const universe = allResults.filter(row => !row.Is_Leveraged);
+    const volumeCount = universe.filter(row => Number(row.Vol_Ratio) >= 1.1).length;
+    const eligibleCount = universe.filter(row => row.Signal_Eligible === true).length;
+    const status = document.getElementById('gems-status');
+    status.textContent = dailyGems.length ? `Gemas visibles: ${gems.length} de ${dailyGems.length}.` :
+        allResults.length ? `Sin gemas en este escaneo. De ${universe.length} instrumentos sin apalancamiento, ${volumeCount} alcanzaron el volumen mínimo (1.1× el habitual) y ${eligibleCount} tenían señal habilitada.` : 'El escaneo todavía no contiene instrumentos.';
     renderGBMCards(document.getElementById('gems-cards-container'), gems);
-    
     if (gems.length === 0) {
         gemsTableBody.innerHTML = `<tr class="empty-row"><td colspan="7">No se encontraron gemas en esta búsqueda.</td></tr>`;
     } else {
         gems.forEach(row => {
             const tr = document.createElement("tr");
             tr.onclick = () => selectTicker(row, tr);
-            
+
             const capStr = (row.Market_Cap / 1000000000).toFixed(1) + 'B';
-            
+
             let potClass = "neutro";
             if (row.Vol_Ratio > 2.0) potClass = "alta";
             else if (row.Vol_Ratio > 1.5) potClass = "moderado";
-            
+
             const levWarning = row.Is_Leveraged ? '<span class="badge evitar" style="font-size:9px;margin-left:4px;">APALANCADO</span>' : '';
             tr.innerHTML = `
                 <td><strong>${row.Ticker}${levWarning}</strong>${tradingGuide(row)}</td>
@@ -1214,26 +1435,31 @@ function selectTicker(row, trElement) {
     // Highlight row
     document.querySelectorAll(".data-table tbody tr").forEach(tr => tr.classList.remove("selected"));
     if (trElement && trElement.classList) trElement.classList.add("selected");
-    
+
     selectedTickerData = row;
-    
+
     // Update Details Panel
-    const badgeClass = getBadgeClass(row.Viabilidad);
-    
+    const badgeClass = getBadgeClass(scannerState(row));
+
     const dataStatus = quoteStatus(row);
     const fundamentalsAvailable = row.Fundamentals_Available === true;
-    let detailsHTML = `
+    const viabPctSelected = computeFallbackViability(row);
+    const viabColorSelected = viabPctSelected >= 60 ? 'var(--success-color)' : (viabPctSelected >= 45 ? 'var(--warning-color)' : '#ef4444');
+    const viabBandSelected = row.Viability_Band || (viabPctSelected >= 60 ? '🟡 ALTA' : viabPctSelected >= 45 ? '🟠 MODERADA' : '🔴 BAJA');
+    const viabRecoSelected = row.Viability_Recommendation ? ` · ${escapeHtml(row.Viability_Recommendation)}` : '';
+    const detailsHTML = `
         <div class="detail-section">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
                 <h3 style="margin:0; border:none; font-size:18px; color:white;">${row.Ticker}</h3>
-                <span class="badge ${badgeClass}">${row.Viabilidad}</span>
+                <span class="badge ${badgeClass}">${escapeHtml(scannerState(row))}</span>
             </div>
             ${row.Is_Leveraged ? '<div style="background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.4);border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:12px;color:#ef4444;"><strong>ADVERTENCIA:</strong> ETF apalancado. El analisis tecnico clasico NO es aplicable. Estos instrumentos tienen decaimiento estructural por diseno y NO son para hold.</div>' : ''}
             <div class="detail-grid">
                 <div class="detail-item"><span class="label">Precio USD</span><span class="val">$${(row.Price || 0).toFixed(2)}</span></div>
                 <div class="detail-item"><span class="label">Precio MXN</span><span class="val" style="color:var(--success-color)">$${row.Price_MXN?.toFixed(2) || 'N/A'}</span></div>
+                <div class="detail-item"><span class="label">Viabilidad de Compra</span><span class="val" style="color:${viabColorSelected}; font-weight:bold;">${viabPctSelected.toFixed(1)}% <small style="font-size:10px;opacity:0.9;">(${escapeHtml(viabBandSelected)}${viabRecoSelected})</small></span></div>
                 <div class="detail-item"><span class="label">Score Heurístico</span><span class="val" style="color:var(--primary-color)">${row.Score || 0}/100</span></div>
-                <div class="detail-item"><span class="label">Score ML</span><span class="val" style="color:var(--accent-color); font-weight:bold;">${row.ML_Source === 'validated_ml_model' && hasNumericValue(row.ML_Score) ? `${Number(row.ML_Score).toFixed(1)}/100 <small style="font-size:10px;opacity:0.8;">(${escapeHtml(row.ML_Confidence || 'ML')})</small>` : `N/D <small style="font-size:10px;opacity:0.8;">(solo heurística${row.ML_Degraded_Reason ? ': '+escapeHtml(row.ML_Degraded_Reason) : ''})</small>`}</span></div>
+                <div class="detail-item" style="grid-column: 1 / -1;"><span class="label">Score ML</span><span class="val" style="color:var(--accent-color); font-weight:bold;">${row.ML_Source === 'validated_ml_model' && hasNumericValue(row.ML_Score) ? `${Number(row.ML_Score).toFixed(1)}/100 <small style="font-size:10px;opacity:0.8;">(${escapeHtml(row.ML_Confidence || 'ML')})</small>` : `N/D <small style="font-size:10px;opacity:0.8;">(solo heurística${row.ML_Degraded_Reason ? ': '+escapeHtml(row.ML_Degraded_Reason) : ''})</small>`}</span></div>
             </div>
         </div>
 
@@ -1245,7 +1471,7 @@ function selectTicker(row, trElement) {
             ${row.Signal_Eligible === false || row.signal_eligible === false ? `<p class="signal-blocked">SIN SEÑAL: ${row.Quote?.is_stale ? 'datos vencidos' : (Number(row.Data_Quality ?? row.Quote?.quality_score ?? 0) < .90 ? `calidad insuficiente (${(Number(row.Data_Quality ?? row.Quote?.quality_score ?? 0) * 100).toFixed(0)}%, mínimo 90%)` : 'la estrategia no confirmó una oportunidad de entrada')}.</p>` : ''}
             ${row.Secondary_Verification ? `<p><strong>Segunda fuente:</strong> ${row.Secondary_Verification.status === 'confirmed' ? 'Nasdaq confirma' : (row.Secondary_Verification.status === 'conflict' ? 'conflicto entre fuentes' : 'no disponible')} · ${row.Secondary_Verification.checked ? `diferencia ${Number(row.Secondary_Verification.difference_pct).toFixed(2)}%` : 'Yahoo continúa como fuente principal'}</p>` : ''}
         </div>
-        
+
         <div class="detail-section">
             <h3>Desglose de Score</h3>
             <div class="detail-grid">
@@ -1267,7 +1493,8 @@ function selectTicker(row, trElement) {
 
         <div class="detail-section">
             <h3>Motor heurístico ${escapeHtml(row.Heuristic_Version || 'sin versión')}</h3>
-            <p><strong>Estado:</strong> ${escapeHtml(row.Signal_State || 'SIN SEÑAL')}</p>
+            <p>${row.ML_Source === 'validated_ml_model' ? 'Modelo validado disponible; consultar alcance y plazo.' : 'Reglas heurísticas: sin probabilidad predictiva validada.'}</p>
+            <p><strong>Estado:</strong> ${escapeHtml(scannerState(row))}</p>
             <p><strong>Horizontes:</strong> ${Object.entries(row.Horizon_Scores || {}).map(([name, item]) => `${escapeHtml(name)} ${escapeHtml(item.sessions)}: ${escapeHtml(item.state)} (${Number(item.score).toFixed(2)})`).join(' · ') || 'N/D'}</p>
             <p><strong>Contribuciones:</strong> ${Object.entries(row.Score_Contributions || {}).map(([name, value]) => `${escapeHtml(name)} ${Number(value) >= 0 ? '+' : ''}${Number(value).toFixed(2)}`).join(' · ') || 'N/D'}</p>
             <p><strong>Datos faltantes:</strong> ${row.Heuristic_Version ? ((row.Missing_Indicators || []).map(escapeHtml).join(', ') || 'ninguno') : 'no evaluado (resultado heredado)'}</p>
@@ -1292,22 +1519,23 @@ function selectTicker(row, trElement) {
             <p><strong>Versiones:</strong> reglas ${escapeHtml(row.Fusion_Version || 'N/D')} · modelo ${escapeHtml(row.Model_Version || 'N/D')}</p>
             <p class="financial-disclaimer">No garantiza resultados ni constituye asesoría financiera.</p>
         </div>
-        
+
         <div class="detail-section">
             <h3>Volatilidad y Fundamentales</h3>
             <div class="detail-grid">
                 <div class="detail-item"><span class="label">ATR USD</span><span class="val">${hasNumericValue(row.ATR) ? '$'+Number(row.ATR).toFixed(2) : 'N/D'}</span></div>
                 <div class="detail-item"><span class="label">ATR MXN</span><span class="val">${hasNumericValue(row.ATR_MXN) ? '$'+Number(row.ATR_MXN).toFixed(2) : 'N/D'}</span></div>
-                <div class="detail-item"><span class="label">Vol %</span><span class="val">${hasNumericValue(row.Volatility_Percent) ? Number(row.Volatility_Percent).toFixed(2)+'%' : 'N/D'}</span></div>
+                <div class="detail-item"><span class="label">ATR / precio</span><span class="val">${formatPercent(row.Volatility_Percent)}</span></div>
+                <div class="detail-item"><span class="label">Vol. anualizada (20 días)</span><span class="val">${formatPercent(row.Realized_Volatility_20d_Pct)}</span></div>
                 <div class="detail-item"><span class="label">Beta</span><span class="val">${fundamentalsAvailable && hasNumericValue(row.Beta) ? row.Beta : 'N/D'}</span></div>
             </div>
         </div>
-        
+
         <div class="detail-section">
             <h3>Notas</h3>
             <p style="color: var(--warning-color); font-size:13px;">${row.Nota || 'Sin notas'}</p>
         </div>
-        
+
         ${row.ML_Breakdown && Object.keys(row.ML_Breakdown).length > 0 ? `
         <div class="detail-section" style="border: 1px solid var(--accent-color); padding: 10px; border-radius: 8px;">
             <h3 style="color: var(--accent-color); margin-top: 0;"><i class="fa-solid fa-brain"></i> Análisis ML Predictivo</h3>
@@ -1323,9 +1551,9 @@ function selectTicker(row, trElement) {
         </div>
         ` : ''}
     `;
-    
+
     if (detailsContent) detailsContent.innerHTML = detailsHTML;
-    
+
     // Configurar Confianza IA
     const aiConfContent = document.getElementById("ai-confidence-content");
     const feedbackButtons = [
@@ -1333,27 +1561,15 @@ function selectTicker(row, trElement) {
         document.getElementById("btn-feedback-bad")
     ];
     if (aiConfContent) {
-        if (row.AI_Confidence_Available === true && hasNumericValue(row.AI_Confidence)) {
-            let color = 'var(--text-secondary)';
-            if (row.AI_Confidence >= 70) color = 'var(--success-color)';
-            else if (row.AI_Confidence <= 30) color = 'var(--danger-color)';
-            
-            let notesHtml = row.AI_Notes && row.AI_Notes.length > 0 ? 
-                `<ul style="margin: 5px 0 0 15px; padding: 0; font-size: 12px; color: var(--text-secondary);">
-                    ${row.AI_Notes.map(n => `<li>${n}</li>`).join('')}
-                </ul>` : '';
-                
-            aiConfContent.innerHTML = `
-                <div style="display:flex; align-items:center; justify-content:space-between;">
-                    <span style="font-size: 14px; font-weight: 500;">Score Histórico:</span>
-                    <span style="font-size: 18px; font-weight: bold; color: ${color};">${row.AI_Confidence.toFixed(1)}%</span>
-                </div>
-                ${notesHtml}
-            `;
-            
-        } else {
-            aiConfContent.innerHTML = `<p class="placeholder-text">Datos de IA no disponibles aún.</p>`;
-        }
+        const history = comparableHistory(row);
+        const notesHtml = history.notes.length ? `
+            <ul style="margin: 5px 0 0 15px; padding: 0; font-size: 12px; color: var(--text-secondary);">
+                ${history.notes.map(note => `<li>${escapeHtml(note)}</li>`).join('')}
+            </ul>` : '';
+        aiConfContent.innerHTML = `
+            <p><strong>Historial comparable (5 sesiones)</strong> · ${escapeHtml(history.summary)}</p>
+            ${notesHtml}
+        `;
         const feedbackAvailable = Boolean(row.Prediction_IDs?.['5']);
         const feedbackControls = document.getElementById('feedback-controls');
         if (feedbackControls) feedbackControls.style.display = feedbackAvailable ? 'block' : 'none';
@@ -1363,7 +1579,7 @@ function selectTicker(row, trElement) {
             button.disabled = false;
         });
     }
-    
+
     // Calculate Risk
     calculateRisk(row);
 }
@@ -1373,7 +1589,7 @@ async function calculateRisk(row) {
         const capital = document.getElementById("risk-capital").value;
         const riskPct = document.getElementById("risk-pct").value;
         const atrMult = document.getElementById("risk-atr").value;
-        
+
         const res = await fetch(`${API_URL}/risk/calculate`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1385,9 +1601,9 @@ async function calculateRisk(row) {
                 atr_multiplier: atrMult
             })
         });
-        
+
         const data = await res.json();
-        
+
         if (data.error) {
             riskOutput.innerHTML = `<p style="color:var(--danger-color)"><i data-lucide="alert-triangle"></i> ${data.error}</p>`;
         } else {
@@ -1404,7 +1620,7 @@ async function calculateRisk(row) {
                 </div>
             `;
         }
-        
+
     } catch (e) {
         console.error("Error calculating risk", e);
     }
@@ -1412,29 +1628,29 @@ async function calculateRisk(row) {
 
 function updateTslaMonitor() {
     if (!tslaMonitor || !tslaContent) return;
-    
+
     const tslaData = allResults.find(r => r.Ticker === "TSLA");
     if (!tslaData) {
         tslaMonitor.style.display = "none";
         return;
     }
-    
+
     tslaMonitor.style.display = "block";
     const rsi = tslaData.RSI;
     let badgeClass = "hold";
     let actionText = "MANTENER";
-    
+
     if (rsi < 35) {
         badgeClass = "buy"; actionText = "🟢 COMPRA / ENTRADA";
     } else if (rsi > 65) {
         badgeClass = "sell"; actionText = "🛑 VENTA / SALIDA";
     }
-    
+
     const reasons = [];
     if (rsi < 35) reasons.push(`<li><i data-lucide="check"></i> RSI en sobreventa (${rsi})</li>`);
     if (rsi > 65) reasons.push(`<li><i data-lucide="alert-triangle"></i> RSI en sobrecompra (${rsi})</li>`);
     if (String(tslaData.Viabilidad || "").includes("EXCELENTE")) reasons.push(`<li><i class="fa-solid fa-star"></i> Viabilidad Excelente detectada</li>`);
-    
+
     tslaContent.innerHTML = `
         <div class="tsla-price">$${tslaData.Price.toFixed(2)}</div>
         <div class="tsla-badge ${badgeClass}">${actionText}</div>
@@ -1452,7 +1668,7 @@ function toggleTheme() {
     const html = document.documentElement;
     const isDark = html.classList.contains('dark') || html.getAttribute('data-theme') === 'dark';
     const next = isDark ? 'light' : 'dark';
-    
+
     if (next === 'dark') {
         html.classList.add('dark');
         html.classList.remove('light');
@@ -1462,10 +1678,10 @@ function toggleTheme() {
         html.classList.remove('dark');
         html.setAttribute('data-theme', 'light');
     }
-    
+
     try { localStorage.setItem('theme', next); } catch (e) {}
     updateThemeIcon(next);
-    
+
     if (window.liquidGL && typeof window.liquidGL.syncWith === 'function') {
         requestAnimationFrame(() => { try { window.liquidGL.syncWith(); } catch(e){} });
     }
@@ -1489,10 +1705,74 @@ function updateThemeIcon(theme) {
     document.documentElement.classList.remove('light', 'dark');
     document.documentElement.classList.add(savedTheme);
     document.documentElement.setAttribute('data-theme', savedTheme);
-    
+
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', () => updateThemeIcon(savedTheme));
     } else {
         updateThemeIcon(savedTheme);
     }
 })();
+
+async function loadHistoricalResearch() {
+    const panel = document.getElementById('historical-report');
+    if (!panel) return;
+    try {
+        const response = await fetch('/api/bolsa/historico', {cache:'no-store'});
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const report = await response.json();
+        if (!report.results) { panel.textContent = 'Sin reporte todavía. Ejecuta diagnostico.py historico --actualizar --json o espera el próximo escaneo tras reiniciar el servidor.'; return; }
+        const pct = value => Number.isFinite(value) ? (value*100).toFixed(2)+'%' : 'N/D';
+        panel.innerHTML = `<p>${escapeHtml(report.strategy_version)} · Actualizado: ${escapeHtml(report.generated_at_utc)}</p>
+          <div class="table-responsive"><table class="data-table"><thead><tr><th>Activo / periodo</th><th>Retorno neto</th><th>Caída máxima</th><th>Operaciones cerradas</th><th>Aciertos</th><th>Mantener activo</th><th>Costos USD</th></tr></thead><tbody>
+          ${report.results.map(r=>`<tr><td>${escapeHtml(r.ticker)}<br><small>${escapeHtml(r.start.slice(0,10))} — ${escapeHtml(r.end.slice(0,10))}</small></td><td>${pct(r.net_return)}</td><td>${pct(r.maximum_drawdown)}</td><td>${r.closed_trades}</td><td>${pct(r.win_rate)}</td><td>${pct(r.benchmark_return)}</td><td>${Number(r.costs).toFixed(2)}</td></tr>`).join('')}</tbody></table></div>
+          <p>Capital inicial por activo: USD 10,000. Estrategia: máximo 10% por posición; referencia: mantener el activo con fracciones y mayor exposición. Precios ajustados, costos modelados y posiciones abiertas valoradas al cierre. Sin certificación fuera de muestra ni cambios automáticos de parámetros.</p>
+          ${report.errors.length ? '<p>No se completaron: '+report.errors.map(e=>escapeHtml(e.ticker)).join(', ')+'</p>' : ''}`;
+    } catch (error) { panel.textContent = 'Reporte histórico no disponible. Comprueba el CLI y reinicia el servidor si aún usa la versión anterior.'; }
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded',loadHistoricalResearch);
+else loadHistoricalResearch();
+setInterval(loadHistoricalResearch, 300000);
+
+async function refreshMarketBulletin() {
+    const fx = document.getElementById('boletin-fx');
+    const news = document.getElementById('boletin-news');
+    try {
+        const response = await fetch('/api/bolsa/boletin', {signal: AbortSignal.timeout(30000)});
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        document.getElementById('boletin-calendar').textContent = data.holiday
+            ? 'NYSE cerrada por ' + data.holiday + '. El escaneo se reanuda en la siguiente sesión.' : '';
+        const [current, previous] = data.fix.observations;
+        const [rate] = data.rate.observations;
+        const formatDay = iso => new Date(iso + 'T12:00:00Z').toLocaleDateString('es-MX', {day:'numeric', month:'short', year:'numeric', timeZone:'UTC'});
+        for (const [key, row, cached] of [['fix', current, data.fix.cached], ['rate', rate, data.rate.cached]]) {
+            document.getElementById(key + '-value').textContent = !row ? '—' : key === 'fix' ? '$' + row[1].toFixed(4) : row[1].toFixed(2) + '%';
+            document.getElementById(key + '-date').textContent = row ? formatDay(row[0]) + (cached ? ' · guardado' : '') : 'Sin lectura disponible';
+        }
+        if (current && previous && previous[1] > 0) {
+            const pct = 100 * (current[1] / previous[1] - 1);
+            fx.textContent = (pct > 0 ? 'Alza del dólar · +' : pct < 0 ? 'Baja del dólar · ' : 'Sin cambio · ') + pct.toFixed(2) + '% frente al ' + formatDay(previous[0]) + '.';
+        } else fx.textContent = current ? 'Primera lectura del FIX. La variación estará disponible con la siguiente publicación.' : 'Sin variación disponible.';
+        news.replaceChildren();
+        for (const item of data.news) {
+            const url = new URL(item.link);
+            if (url.origin !== 'https://www.federalreserve.gov') continue;
+            const link = document.createElement('a');
+            link.href = url.href;
+            link.textContent = item.title;
+            const li = document.createElement('li');
+            const date = document.createElement('time');
+            date.textContent = new Date(item.date).toLocaleDateString('es-MX', {day:'numeric', month:'short', year:'numeric'});
+            li.append(date, link);
+            news.append(li);
+        }
+        if (!news.childElementCount) news.textContent = 'Sin comunicados disponibles en esta consulta.';
+    } catch {
+        if (!news.querySelector('a')) news.textContent = 'Publicaciones sin conexión.';
+        fx.textContent = 'Boletín sin conexión. Consulta las publicaciones oficiales en los enlaces.';
+    }
+}
+document.addEventListener('DOMContentLoaded', () => {
+    refreshMarketBulletin();
+    setInterval(refreshMarketBulletin, 900000);
+});

@@ -33,6 +33,17 @@ try:
 except ImportError:
     get_learner = None
 
+try:
+    from failure_learner import FailureLearner
+    _failure_learner = FailureLearner(str(Path(__file__).resolve().parent / "learner.db"))
+except Exception:
+    _failure_learner = None
+
+try:
+    from viability_scorer import ViabilityScorer
+except ImportError:
+    ViabilityScorer = None
+
 logger = logging.getLogger(__name__)
 
 # El motor necesita contexto suficiente para SMA200 y para observar, como
@@ -189,6 +200,7 @@ def _fetch_history_raw(ticker: str, period='1y', interval='1d') -> pd.DataFrame 
         df.attrs['fetched_at_utc'] = pd.Timestamp.now(tz='UTC').isoformat()
         df.attrs['instrument_name'] = metadata.get('longName') or metadata.get('shortName') or ''
         df.attrs['exchange'] = metadata.get('exchangeName') or ''
+        df.attrs['currency'] = metadata.get('currency')
         return df if len(df) > 0 else None
     except Exception as e:
         logger.debug(f"_fetch_history_raw({ticker}): {e}")
@@ -569,7 +581,7 @@ def process_single_ticker(ticker: str, use_cache=True, prefetched_history=None) 
         # Penalizar ETFs apalancados: su decaimiento estructural hace que
         # el analisis tecnico clasico NO sea aplicable (SOXS, SOXL, TQQQ, etc.)
         if is_leveraged:
-            warning = 'ALERTA: ETF apalancado - analisis tecnico NO es confiable'
+            warning = 'ETF apalancado: compra estructural bloqueada; sin garantia de recuperacion'
             if not note:
                 note = warning
             else:
@@ -642,11 +654,30 @@ def process_single_ticker(ticker: str, use_cache=True, prefetched_history=None) 
                 leveraged_etf=is_leveraged,
             ))
         primary_fusion = fusion_horizons['swing']
-        display_signal_state = (
-            'MANTENER/ESPERAR'
-            if primary_fusion['state'] in {'MANTENER', 'ESPERAR'}
-            else primary_fusion['state']
-        )
+        display_signal_state = primary_fusion['state']
+
+        # Verificar reglas de exclusión (aprendizaje por fracasos repetidos)
+        if _failure_learner and display_signal_state == 'COMPRAR':
+            exclusion = _failure_learner.check_exclusions(
+                ticker=ticker,
+                signal='COMPRAR',
+                features={
+                    'rsi': rsi,
+                    'macd_hist': macd_hist,
+                    'vol_ratio': vol_ratio,
+                    'volatility_pct': vol_pct,
+                    'bb_upper': bb_u,
+                    'bb_lower': bb_l,
+                    'price': price,
+                    'score': scores['score_total'],
+                },
+                regime=heuristic.get('regime', 'DESCONOCIDO'),
+            )
+            if exclusion.blocked:
+                display_signal_state = exclusion.degraded_signal
+                rule_note = f"⚠️ Bloqueada por regla: {exclusion.reasons[0]}"
+                note = f"{rule_note} | {note}" if note else rule_note
+
         holding_outlook = build_holding_outlook(
             close,
             display_signal_state,
@@ -658,12 +689,41 @@ def process_single_ticker(ticker: str, use_cache=True, prefetched_history=None) 
             if realized_volatility is not None else None
         )
 
+        # Cálculo de viabilidad de compra porcentual
+        viability_data = {}
+        if ViabilityScorer:
+            h_horizons = heuristic.get('horizons') or {}
+            viability_data = ViabilityScorer.calculate({
+                'directional_score': h_horizons.get('swing', {}).get('directional_score'),
+                'short_directional_score': h_horizons.get('short', {}).get('directional_score'),
+                'trend_directional_score': h_horizons.get('trend', {}).get('directional_score'),
+                'coverage': h_horizons.get('swing', {}).get('coverage'),
+                'buy_edge': primary_fusion.get('buy_edge'),
+                'minimum_edge': primary_fusion.get('minimum_edge'),
+                'Score': scores['score_total'],
+                'Calibrated_Probability': calibrated_probability,
+                'ML_Score': ml_score,
+                'RSI': rsi,
+                'Price': price,
+                'ATR': atr,
+                'Volatility_Percent': vol_pct,
+                'Realized_Volatility_Pct': realized_volatility_pct,
+                'Data_Quality': quote.get('quality_score', 1.0),
+                'Is_Leveraged': is_leveraged,
+                'Signal_State': display_signal_state,
+                'Regime': heuristic.get('regime', 'lateral'),
+            })
+
         return {
             'Ticker':           ticker,
             'Nombre':           history.attrs.get('instrument_name') or ticker,
             'Exchange':         history.attrs.get('exchange') or '',
             'Price':            round(price, 2),
             'Score':            scores['score_total'],
+            'Viability_Pct':    viability_data.get('viability_pct', 50.0),
+            'Viability_Band':   viability_data.get('confidence_band', '🟠 MODERADA'),
+            'Viability_Recommendation': viability_data.get('recommendation', 'OBSERVAR'),
+            'Viability_Components': viability_data.get('components', {}),
             'ML_Score':         ml_score,
             'ML_Confidence':    ml_conf,
             'ML_Breakdown':     ml_breakdown,
@@ -682,7 +742,7 @@ def process_single_ticker(ticker: str, use_cache=True, prefetched_history=None) 
             'Data_Quality_Issues': quote.get('quality_issues', []),
             'Signal_Eligible':  primary_fusion['state'] != 'SIN SEÑAL',
             'Is_Leveraged':     is_leveraged,
-            'Viabilidad':       scores['etiqueta'],
+            'Viabilidad':       display_signal_state,
             'Signal_State':     display_signal_state,
             'Fusion_Version':   FUSION_VERSION,
             'Fusion_Horizons':  fusion_horizons,
@@ -693,6 +753,7 @@ def process_single_ticker(ticker: str, use_cache=True, prefetched_history=None) 
             },
             'Risk_Plan':        primary_fusion['risk_plan'],
             'Heuristic_Version': HEURISTIC_VERSION,
+            'Evidence_Feature_Version': f'{HEURISTIC_VERSION}|fusion:{FUSION_VERSION}',
             'Horizon_Scores':   heuristic['horizons'],
             'Score_Contributions': heuristic['contributions'],
             'Missing_Indicators': heuristic['missing'],
@@ -914,13 +975,49 @@ def fetch_stock_data(progress_callback=None, stop_event=None, use_cache=True, ma
                         conf = get_learner().get_confidence(
                             r['Ticker'], r.get('Sector', ''), r.get('RSI', 50),
                             r.get('Signal_State', ''),
+                            horizon=5, model_version=r.get('Model_Version'),
+                            feature_version=r.get('Evidence_Feature_Version'), model_name=r.get('ML_Source'),
                         )
                         r['AI_Confidence'] = conf.get('confidence')
                         r['AI_Confidence_Available'] = conf.get('available', False)
                         r['AI_Sample_Size'] = conf.get('sample_size', 0)
                         r['AI_Confidence_Source'] = conf.get('source', 'legacy_recommendations')
                         r['AI_Notes'] = conf['notes']
+                        r['Historical_Evidence'] = conf
                         
+                    # Recalcular Viability_Pct incorporando contexto de régimen y evidencia histórica
+                    if ViabilityScorer:
+                        h_scores = r.get('Horizon_Scores') or {}
+                        f_horizons = r.get('Fusion_Horizons') or {}
+                        v_recalc = ViabilityScorer.calculate({
+                            'directional_score': h_scores.get('swing', {}).get('directional_score'),
+                            'short_directional_score': h_scores.get('short', {}).get('directional_score'),
+                            'trend_directional_score': h_scores.get('trend', {}).get('directional_score'),
+                            'coverage': h_scores.get('swing', {}).get('coverage'),
+                            'buy_edge': f_horizons.get('swing', {}).get('buy_edge'),
+                            'minimum_edge': f_horizons.get('swing', {}).get('minimum_edge'),
+                            'Score': r.get('Score', 0),
+                            'Calibrated_Probability': r.get('Calibrated_Probability'),
+                            'ML_Score': r.get('ML_Score'),
+                            'RSI': r.get('RSI', 50),
+                            'Price': r.get('Price', 0.0),
+                            'ATR': r.get('ATR', 0.0),
+                            'Volatility_Percent': r.get('Volatility_Percent', 0),
+                            'Realized_Volatility_Pct': r.get('Realized_Volatility_20d_Pct'),
+                            'Data_Quality': r.get('Data_Quality', 1.0),
+                            'Is_Leveraged': r.get('Is_Leveraged', False),
+                            'Signal_State': r.get('Signal_State', ''),
+                            'Regime': r.get('Regime') or 'lateral',
+                            'Market_Regime_Modifier': score_mod,
+                            'AI_Confidence': r.get('AI_Confidence'),
+                            'AI_Confidence_Available': r.get('AI_Confidence_Available'),
+                            'Historical_Evidence': r.get('Historical_Evidence'),
+                        })
+                        r['Viability_Pct'] = v_recalc.get('viability_pct', r.get('Viability_Pct', 50.0))
+                        r['Viability_Band'] = v_recalc.get('confidence_band', r.get('Viability_Band'))
+                        r['Viability_Recommendation'] = v_recalc.get('recommendation', r.get('Viability_Recommendation'))
+                        r['Viability_Components'] = v_recalc.get('components', {})
+
                     results.append(r)
             except: pass
 

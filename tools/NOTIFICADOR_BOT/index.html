@@ -3,13 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>VISOR - Escáner de Oportunidades GBM Style</title>
+    <title>Bolsa · Gastos Raccoon</title>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     
     
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="/static/flux_theme.css?v=3.1.0">
-    <link rel="stylesheet" href="/visor/style.css?v=4.4.0">
+    <link rel="stylesheet" href="/visor/style.css?v=4.5.5">
     <!-- Bolsa prioriza desplazamiento fluido: esta vista no carga shaders WebGL
          ni el motor LiquidGL; conserva el tema visual con gradientes CSS. -->
     <script defer src="https://unpkg.com/lucide@latest"></script>
@@ -28,12 +28,12 @@
                 <a href="/dashboard" class="menu-item"><i data-lucide="layout-grid"></i> Dashboard</a>
                 <a href="/transactions" class="menu-item"><i data-lucide="receipt"></i> Transacciones</a>
                 <a href="/details" class="menu-item"><i data-lucide="activity"></i> Analíticos</a>
-                <a href="/bolsa" class="menu-item active"><i data-lucide="trending-up"></i> Inversiones IA</a>
+                <a href="/bolsa" class="menu-item active"><i data-lucide="trending-up"></i> Bolsa</a>
             </div>
         </div>
         <div class="main-area">
             <div class="topbar-modern">
-                <div class="breadcrumb text-sm font-semibold text-slate-400">Plataforma / Inversiones IA</div>
+                <div class="breadcrumb text-sm font-semibold text-slate-400">Plataforma / Bolsa</div>
                 <div style="display: flex; align-items: center; gap: 12px;">
                     <button id="theme-btn" onclick="toggleTheme()" class="icon-btn" title="Cambiar Tema">
                         <i data-lucide="moon"></i>
@@ -46,8 +46,8 @@
         <header class="glass-panel main-header">
             <div class="header-content">
                 <div class="title-section">
-                    <h1><i class="fa-solid fa-brain" style="color: #0052FF;"></i> VISOR IA / BOLSAS</h1>
-                    <span class="subtitle" id="source-subtitle">S&P 500 + NASDAQ-100 + Algoritmos de Machine Learning (ESTILO GBM)</span>
+                    <h1>Mercado y cartera</h1>
+                    <span class="subtitle" id="source-subtitle">Mercado, oportunidades y seguimiento de cartera</span>
                 </div>
                 <div class="market-status" id="market-status">
                     <span class="status-indicator loading">
@@ -61,8 +61,7 @@
                 <div class="automation-status-card">
                     <span class="ai-worker-pulse" aria-hidden="true"></span>
                     <div>
-                        <strong id="auto-scan-label"><i class="fa-solid fa-robot"></i> IA AUTOMÁTICA · SERVICIO PERMANENTE</strong>
-                        <small>Escanea, registra y verifica predicciones sin botones. Mantén abierto el servidor Python principal.</small>
+                        <strong id="auto-scan-label">Estado del escáner</strong>
                     </div>
                 </div>
                 <span id="cache-stats" class="cache-info"><i class="fa-solid fa-bolt"></i> Cargando datos del servicio...</span>
@@ -77,35 +76,59 @@
             </div>
         </header>
 
-        <section id="maturity-banner" class="glass-panel maturity-banner is-loading" aria-live="polite" aria-labelledby="maturity-title">
-            <div class="maturity-heading">
-                <div>
-                    <span class="maturity-kicker">AVANCE VERIFICADO</span>
-                    <h2 id="maturity-title">Comprobando la fase actual…</h2>
-                </div>
-                <span id="maturity-solidity" class="maturity-solidity">Calculando solidez</span>
-            </div>
-            <div class="maturity-grid">
-                <div><span>Validación</span><strong id="maturity-technical">Comprobando evidencia…</strong></div>
-                <div><span>Evidencia</span><strong id="maturity-evidence">Comprobando…</strong></div>
-                <div><span>Paper trading</span><strong id="maturity-paper">Comprobando…</strong></div>
-                <div class="maturity-next"><span>Lo que sigue</span><strong id="maturity-next">Esperando diagnóstico…</strong><small id="maturity-next-detail"></small></div>
-            </div>
-            <div id="validation-progress" class="validation-progress" aria-label="Requisitos de validación"></div>
-            <p id="validation-updated" class="validation-updated">Esperando diagnóstico actualizado…</p>
-            <div class="validation-experience"><strong>Tu experiencia · Volátiles</strong><p>Has reportado resultados positivos en SOXS y “TEMP” (símbolo por confirmar). No has tomado posiciones de Gemas. Estos comentarios son experiencias reportadas, pendientes de verificar con precios y fechas; no cuentan como pruebas aprobadas del modelo.</p></div>
-            <p id="maturity-notice" class="maturity-notice">Una fase sólo avanza cuando cumple sus parámetros.</p>
-        </section>
 
+
+        <section class="glass-panel bulletin" aria-labelledby="boletin-title">
+            <h2 id="boletin-title">Boletín de mercado</h2>
+            <p id="boletin-calendar"></p>
+            <div class="bulletin-columns">
+                <div><h3>Indicadores de México</h3>
+                    <dl class="bulletin-quotes">
+                        <div><dt>Dólar FIX · MXN por USD</dt><dd id="fix-value">—</dd><small id="fix-date"></small></div>
+                        <div><dt>Tasa objetivo · Banxico</dt><dd id="rate-value">—</dd><small id="rate-date"></small></div>
+                    </dl>
+                    <p id="boletin-fx" role="status">Consultando Banxico…</p>
+                    <details><summary>Cómo influye la tasa en el peso</summary><p>Si baja el rendimiento en pesos frente al de los dólares, puede disminuir la demanda de pesos. También influyen las expectativas y la demanda global de dólares.</p></details>
+                    <div class="bulletin-links"><a href="https://www.banxico.org.mx/publicaciones-y-prensa/anuncios-de-las-decisiones-de-politica-monetaria/anuncios-politica-monetaria-t.html">Decisiones de Banxico</a> · <a href="https://www.banxico.org.mx/tipcamb/llenarTiposCambioAction.do?idioma=sp">Tipo de cambio FIX</a></div>
+                </div>
+                <div><h3>Comunicados de la Reserva Federal</h3><ul id="boletin-news"><li>Consultando publicaciones…</li></ul></div>
+            </div>
+        </section>
         <!-- Main Content Grid -->
-        <p role="note" class="glass-panel" style="padding:16px;color:#fbbf24">Modo experimental: las tarjetas y Gemas son observaciones, no recomendaciones de compra validadas. El porcentaje histórico no es una probabilidad de ganancia. Consulta la fecha de cada precio.</p>
+        <p role="note" class="glass-panel">Modo experimental: las tarjetas y Gemas son observaciones, no recomendaciones de compra validadas. El porcentaje histórico no es una probabilidad de ganancia. Consulta la fecha de cada precio.</p>
         <main class="content-grid">
             
             <!-- Left Panel: Data Tables / Cards -->
             <section class="glass-panel tables-section">
+                <p id="scan-results-timestamp" role="status">Consultando el último escaneo…</p>
                 
+                <details class="bolsa-glosario">
+                    <summary>Glosario · ¿Qué significa ESPERAR?</summary>
+                    <h3>Señales del sistema</h3>
+                    <dl>
+                        <dt>ESPERAR</dt><dd>El sistema analizó la acción y todavía no encuentra una entrada favorable. Puede volver a evaluarla en el próximo escaneo.</dd>
+                        <dt>COMPRAR</dt><dd>El modelo detecta condiciones favorables para abrir una posición en la simulación.</dd>
+                        <dt>MANTENER</dt><dd>Si la simulación ya tiene esa acción, la señal favorece conservar la posición actual.</dd>
+                        <dt>REDUCIR</dt><dd>La señal favorece vender una parte de una posición abierta.</dd>
+                        <dt>SALIR</dt><dd>La señal favorece cerrar por completo una posición abierta.</dd>
+                        <dt>SIN SEÑAL</dt><dd>El sistema no emitió una decisión utilizable para esa acción.</dd>
+                        <dt>REQUIERE NUEVO ESCANEO</dt><dd>El resultado guardado necesita actualizarse para mostrar una señal reconocida por el visor.</dd>
+                    </dl>
+                    <h3>Cómo leer una tarjeta</h3>
+                    <dl>
+                        <dt>Alta volatilidad</dt><dd>El precio ha tenido movimientos amplios, tanto al alza como a la baja. Por eso una acción puede entrar al Top 10 y tener señal ESPERAR.</dd>
+                        <dt>Volatilidad anualizada (20 días)</dt><dd>Resume cuánto variaron los rendimientos de las últimas 20 sesiones y expresa esa variación a escala anual. Un valor mayor indica movimientos más amplios.</dd>
+                        <dt>MACD e histograma</dt><dd>El MACD compara dos promedios del precio. «Por debajo de su señal» indica que el indicador está por debajo de su propio promedio reciente. Esa diferencia aparece como un histograma negativo.</dd>
+                        <dt>RSI</dt><dd>Indicador de 0 a 100 que compara las subidas y bajadas recientes. Cuanto más alto, mayor fue la fuerza relativa de las subidas.</dd>
+                        <dt>ATR (MXN)</dt><dd>Rango de movimiento promedio por sesión, expresado en pesos. Incluye los saltos respecto al cierre anterior.</dd>
+                        <dt>Historial comparable (5 sesiones)</dt><dd>Reúne casos verificados de la misma acción, señal y versión del modelo, evaluados a cinco sesiones. «0 periodos comparables» significa que todavía no hay casos válidos para esa comparación.</dd>
+                        <dt>Datos vencidos</dt><dd>La cotización superó el límite de antigüedad del sistema. La tarjeta muestra la fecha del precio utilizado.</dd>
+                        <dt>N/D</dt><dd>Dato no disponible. El sistema carece de un valor para ese indicador.</dd>
+                    </dl>
+                </details>
                 <div class="tabs-header" role="tablist" aria-label="Resultados del escáner">
                     <button class="tab-btn active" data-tab="volatility-tab" role="tab" aria-controls="volatility-tab" aria-selected="true" tabindex="0"><i class="fa-solid fa-bolt"></i> Top 10 Alta Volatilidad</button>
+                    <button class="tab-btn" data-tab="medium-tab" role="tab" aria-controls="medium-tab" aria-selected="false" tabindex="-1">Top 10 Volatilidad Media</button>
                     <button class="tab-btn" data-tab="gems-tab" role="tab" aria-controls="gems-tab" aria-selected="false" tabindex="-1"><i class="fa-solid fa-gem"></i> Cazador de Gemas</button>
                     <button class="tab-btn" data-tab="ai-tab" role="tab" aria-controls="ai-tab" aria-selected="false" tabindex="-1"><i class="fa-solid fa-brain"></i> IA Adaptativa</button>
                     <button id="btn-portfolio-shortcut" class="portfolio-shortcut-btn"><i class="fa-solid fa-briefcase"></i> Mi Portafolio ↓</button>
@@ -119,7 +142,7 @@
                 <!-- View Container for Volatility -->
                 <div class="tab-content active" id="volatility-tab" role="tabpanel">
                     <div style="padding: 12px 20px; color: #f59e0b; font-size: 13px; font-weight: 700; background: rgba(245, 158, 11, 0.1); border-bottom: 1px solid var(--glass-border);">
-                        Ranking diario por volatilidad realizada. Alta volatilidad no significa compra: verifica la señal, el riesgo y los escenarios de 1, 3 y 6 meses.
+                        Este ranking ordena por volatilidad. La columna «Señal del sistema» muestra el veredicto de cada acción.
                     </div>
                     <!-- Cards Grid Container -->
                     <div id="volatility-cards-container" class="gbm-cards-grid">
@@ -132,8 +155,8 @@
                                 <tr>
                                     <th>Ticker</th>
                                     <th>Precio</th>
-                                    <th>Volatilidad %</th>
-                                    <th>Viabilidad</th>
+                                    <th>Vol. anualizada (20 días)</th>
+                                    <th>Señal del sistema</th>
                                     <th>ATR</th>
                                     <th>RSI</th>
                                     <th>Nota</th>
@@ -147,6 +170,14 @@
                 </div>
 
                 <!-- Gems Tab -->
+                <div class="tab-content" id="medium-tab" role="tabpanel">
+                    <p>Volatilidad anualizada de 20 sesiones. Se muestran hasta diez acciones del tercio central del escaneo de hoy, de mayor a menor volatilidad.</p>
+                    <p id="medium-status" role="status"></p>
+                    <div id="medium-cards" class="gbm-cards-grid"></div>
+                    <div id="medium-table" class="table-responsive" style="display:none">
+                        <table class="data-table"><thead><tr><th>Lugar</th><th>Acción</th><th>Volatilidad anualizada</th><th>Señal del sistema</th></tr></thead><tbody></tbody></table>
+                    </div>
+                </div>
                 <div class="tab-content" id="gems-tab" role="tabpanel">
                     <div id="gems-status" role="status" aria-live="polite" style="padding: 12px 20px; color: #60A5FA; font-size: 13px; font-weight: 700; background: rgba(0, 82, 255, 0.1); border-bottom: 1px solid var(--glass-border);">
                         <i class="fa-solid fa-rocket"></i> <strong>Cazador de Gemas (Breakouts):</strong> Cargando el último escaneo y comprobando volumen, RSI, MACD y calidad de datos.
@@ -187,7 +218,7 @@
                         <p id="ai-worker-detail">La IA necesita que el servidor Python permanezca abierto. Puedes cerrar esta pestaña del navegador.</p>
                         <div class="ai-worker-footer">
                             <strong id="ai-worker-progress">Consultando predicciones…</strong>
-                            <span id="ai-worker-time">Última comprobación: pendiente</span>
+                            <span id="ai-worker-time">Consultando estadísticas…</span>
                         </div>
                         <div id="adaptive-experiment-visual" class="adaptive-experiment-visual" data-state="checking">
                             <span class="experiment-status-dot" aria-hidden="true"></span>
@@ -326,6 +357,34 @@
         </main>
 
         <!-- Dedicated Full-Width Portfolio Section (Abajo, a Pantalla Completa) -->
+        <section class="glass-panel" style="padding:28px" aria-labelledby="historical-title">
+            <h2 id="historical-title">Evaluación histórica · investigación</h2>
+            <p>Reglas fijas aplicadas al pasado. Los resultados históricos se acumulan como evidencia y no sustituyen las sesiones prospectivas.</p>
+            <div id="historical-report" aria-live="polite">Consultando reporte histórico…</div>
+        </section>
+        <details class="validation-disclosure">
+            <summary>Validación del sistema <span>Ver evidencia, progreso y próximos requisitos</span></summary>
+        <section id="maturity-banner" class="glass-panel maturity-banner is-loading" aria-live="polite" aria-labelledby="maturity-title">
+            <div class="maturity-heading">
+                <div>
+                    <span class="maturity-kicker">AVANCE VERIFICADO</span>
+                    <h2 id="maturity-title">Comprobando la fase actual…</h2>
+                </div>
+                <span id="maturity-solidity" class="maturity-solidity">Calculando solidez</span>
+            </div>
+            <div class="maturity-grid">
+                <div><span>Validación</span><strong id="maturity-technical">Comprobando evidencia…</strong></div>
+                <div><span>Evidencia</span><strong id="maturity-evidence">Comprobando…</strong></div>
+                <div><span>Paper trading</span><strong id="maturity-paper">Comprobando…</strong></div>
+                <div class="maturity-next"><span>Lo que sigue</span><strong id="maturity-next">Esperando diagnóstico…</strong><small id="maturity-next-detail"></small></div>
+            </div>
+            <div id="validation-progress" class="validation-progress" aria-label="Requisitos de validación"></div>
+            <p id="validation-updated" class="validation-updated">Esperando diagnóstico actualizado…</p>
+            <div class="validation-experience"><strong>Experiencias reportadas · Volátiles</strong><p>SOXS · Faltan fechas y precios de la operación. TEMP · Falta confirmar el símbolo, además de las fechas y precios. El avance del modelo se calcula con las predicciones verificadas.</p></div>
+            <p id="maturity-notice" class="maturity-notice">Una fase sólo avanza cuando cumple sus parámetros.</p>
+        </section>
+        </details>
+
         <section class="glass-panel portfolio-section" id="portfolio-section">
             <div class="portfolio-header">
                 <div class="portfolio-title-group">
@@ -338,6 +397,10 @@
                     </div>
                 </div>
 
+                <details class="portfolio-research">
+                    <summary>Riesgo de cartera y escenarios</summary>
+                    <div id="portfolio-research-content" aria-live="polite">Consultando estadísticas…</div>
+                </details>
                 <div class="portfolio-stats-summary" id="portfolio-stats-summary">
                     <div class="stat-pill">
                         <span style="color: var(--text-secondary); font-size: 12px;">Posiciones:</span>
@@ -415,6 +478,7 @@
     // Diagnóstico visible v2.7.7: si el JS del visor falla, muestra el error en vez de página en blanco
     function classifyClientError(msg) {
         var text = String(msg || 'Error sin detalle').toLowerCase();
+        if (/syntaxerror|unexpected token/.test(text)) return { code: 'RENDERING', label: 'Error de sintaxis en JavaScript' };
         if (/null|undefined|classlist|queryselector/.test(text)) return { code: 'DOM_NULL', label: 'Interfaz incompleta' };
         if (/fetch|network|timeout|http|conexi/.test(text)) return { code: 'NETWORK_API', label: 'Red o API' };
         if (/unauthorized|no autorizado|csrf|rate limit|429/.test(text)) return { code: 'AUTH_SECURITY', label: 'Acceso o seguridad' };
@@ -448,7 +512,7 @@
     window.addEventListener('error', function(ev) { handleGlobalError(ev.message || ev.error, ev.filename, ev.lineno, ev.error && ev.error.stack); });
     window.addEventListener('unhandledrejection', function(ev) { handleGlobalError(ev.reason && (ev.reason.message || ev.reason), '', null, ev.reason && ev.reason.stack); });
     </script>
-    <script src="/visor/app.js?v=4.4.0"></script>
+    <script src="/visor/app.js?v=4.4.12"></script>
     <script>try { lucide.createIcons(); } catch(e) {}</script>
     <!-- Liquid Glass macOS v2.7.7: desactivado temporalmente para Fase 0
     <script>
