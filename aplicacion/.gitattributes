@@ -1,0 +1,28 @@
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# GitHub ZIPs contain source, not this installation's data or dependencies.
+.env export-ignore
+.codex export-ignore
+.venv* export-ignore
+backups export-ignore
+logs export-ignore
+downloads export-ignore
+cache export-ignore
+data export-ignore
+cloudflare/node_modules export-ignore
+cloudflare/.wrangler export-ignore
+cloudflare/d1_export.sql export-ignore
+database/*.db* export-ignore
+database/*.log export-ignore
+database/*.tmp export-ignore
+database/*.json export-ignore
+database/*.jsonl export-ignore
+tools/NOTIFICADOR_BOT/*.db* export-ignore
+tools/NOTIFICADOR_BOT/cache export-ignore
+tools/NOTIFICADOR_BOT/visor_config.json export-ignore
+visor_config.json export-ignore
+chat_id.txt export-ignore
+test_dashboard_output.html export-ignore
