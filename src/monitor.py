@@ -33,10 +33,14 @@ def hilo_baz():
         log_baz.error("EmailReader no disponible.")
         return
 
-    try:
-        reader = EmailReader()
-    except Exception as exc:
-        log_baz.error("No se pudo inicializar EmailReader: %s", exc)
+    reader = None
+    while not stop_event.is_set() and reader is None:
+        try:
+            reader = EmailReader()
+        except Exception as exc:
+            log_baz.error("No se pudo inicializar EmailReader (reintentando en 30s): %s", exc)
+            stop_event.wait(timeout=30)
+    if reader is None:
         return
 
     log_baz.info("Monitor BAZ iniciado. Revisando cada %s min.", EMAIL_INTERVALO // 60)

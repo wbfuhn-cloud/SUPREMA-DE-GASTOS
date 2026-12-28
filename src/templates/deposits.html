@@ -1,0 +1,757 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Depósitos e Informes | Gastos Raccoon</title>
+    <script id="deposits-initial-data" type="application/json">{{ deposits_json | safe }}</script>
+    <script>
+        (function(){
+            var t = localStorage.getItem('theme') || 'dark';
+            document.documentElement.className = t;
+            document.documentElement.setAttribute('data-theme', t);
+        })();
+    </script>
+    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+    <script defer src="/static/theme-controller.js"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#0052FF',
+                        secondary: '#10B981'
+                    },
+                    fontFamily: {
+                        body: ['Plus Jakarta Sans', 'Inter', 'sans-serif'],
+                        heading: ['Plus Jakarta Sans', 'Hanken Grotesk', 'sans-serif']
+                    }
+                }
+            }
+        }
+    </script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/flux_theme.css?v=3.1.1">
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        .deposit-card-active {
+            border-color: #0052FF !important;
+            box-shadow: 0 0 0 2px rgba(0, 82, 255, 0.25);
+        }
+        .print-only { display: none; }
+
+        @media print {
+            @page {
+                size: A4 portrait;
+                margin: 14mm 12mm;
+            }
+            html, body {
+                background: #ffffff !important;
+                color: #0f172a !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+            }
+            .sidebar-modern,
+            .topbar-modern,
+            .no-print,
+            #deposit-modal {
+                display: none !important;
+            }
+            .app-layout, .main-area, .page-content {
+                display: block !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                width: 100% !important;
+                max-width: 100% !important;
+                background: #ffffff !important;
+            }
+            .print-only { display: block !important; }
+            #report-sheet {
+                background: #ffffff !important;
+                color: #0f172a !important;
+                border: none !important;
+                box-shadow: none !important;
+                padding: 0 !important;
+                border-radius: 0 !important;
+            }
+            #report-sheet .glass-card,
+            #report-sheet .print-box {
+                background: #f8fafc !important;
+                border: 1px solid #cbd5e1 !important;
+                color: #0f172a !important;
+                box-shadow: none !important;
+            }
+            #report-sheet .text-white,
+            #report-sheet .dark\:text-white,
+            #report-sheet .text-slate-200,
+            #report-sheet .text-slate-300 {
+                color: #0f172a !important;
+            }
+            #report-sheet .text-slate-400 {
+                color: #475569 !important;
+            }
+            #report-sheet table {
+                width: 100% !important;
+                border-collapse: collapse !important;
+                font-size: 10px !important;
+            }
+            #report-sheet .overflow-x-auto {
+                overflow: visible !important;
+            }
+            #report-sheet .audit-detail-cell {
+                max-width: none !important;
+                white-space: normal !important;
+                overflow: visible !important;
+                text-overflow: clip !important;
+                word-break: break-word !important;
+            }
+            #report-sheet thead {
+                display: table-header-group !important;
+            }
+            #report-sheet tfoot {
+                display: table-row-group !important;
+            }
+            #report-sheet th {
+                background: #f1f5f9 !important;
+                color: #334155 !important;
+                border-bottom: 2px solid #cbd5e1 !important;
+                padding: 6px 5px !important;
+            }
+            #report-sheet td {
+                border-bottom: 1px solid #e2e8f0 !important;
+                color: #0f172a !important;
+                padding: 5px !important;
+            }
+            tr, .print-box { page-break-inside: avoid; }
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col font-body">
+
+<div class="app-layout">
+    <div class="sidebar-modern no-print">
+        <div class="sidebar-brand">
+            <i data-lucide="wallet" style="color: var(--primary);"></i>
+            <span>Gastos Raccoon</span>
+        </div>
+        <div class="sidebar-nav">
+            <a href="/dashboard" class="menu-item"><i data-lucide="layout-grid"></i> Dashboard</a>
+            <a href="/transactions" class="menu-item"><i data-lucide="receipt"></i> Transacciones</a>
+            <a href="/deposits" class="menu-item active"><i data-lucide="landmark"></i> Depósitos</a>
+            <a href="/details" class="menu-item"><i data-lucide="activity"></i> Analíticos</a>
+            <a href="/bolsa" class="menu-item"><i data-lucide="trending-up"></i> Inversiones IA</a>
+        </div>
+    </div>
+
+    <div class="main-area">
+        <div class="topbar-modern no-print">
+            <div class="breadcrumb text-sm font-semibold text-slate-400">Plataforma / Depósitos e Informes</div>
+            <div style="display: flex; align-items: center; gap: 12px;">
+                <button onclick="openDepositModal()" class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm transition-colors">
+                    <i data-lucide="plus-circle" class="w-4 h-4"></i>
+                    Registrar Depósito
+                </button>
+                <button id="theme-btn" onclick="toggleTheme()" class="icon-btn" title="Cambiar Tema">
+                    <i data-lucide="moon"></i>
+                </button>
+            </div>
+        </div>
+
+        <div class="page-content">
+            <div class="max-w-[1400px] mx-auto w-full space-y-6">
+
+                <!-- Encabezado y controles -->
+                <div class="no-print flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                    <div>
+                        <h1 class="text-2xl md:text-3xl font-heading font-extrabold text-slate-900 dark:text-white">
+                            Depósitos y Rendición de Cuentas
+                        </h1>
+                        <p class="text-xs md:text-sm text-slate-400 mt-1">
+                            Registra dinero que entró a tu cuenta y genera el informe exacto de en qué se gastó hasta una fecha específica.
+                        </p>
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                        <button onclick="openDepositModal()" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-primary hover:bg-blue-600 text-white text-xs font-bold shadow-md transition-colors">
+                            <i data-lucide="plus" class="w-4 h-4"></i> Nuevo Depósito
+                        </button>
+                        <button id="btn-print-report" onclick="printDepositReport()" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold border border-slate-700 transition-colors disabled:opacity-40" disabled>
+                            <i data-lucide="printer" class="w-4 h-4"></i> Imprimir / Guardar PDF
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Grid principal: Lista de depósitos + Informe -->
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+                    <!-- Columna izquierda: Depósitos registrados -->
+                    <div class="lg:col-span-4 space-y-3 no-print">
+                        <div class="glass-card rounded-3xl p-5">
+                            <div class="flex items-center justify-between mb-4">
+                                <h2 class="text-xs font-bold uppercase tracking-widest text-slate-400">Depósitos Registrados</h2>
+                                <span id="deposits-count-badge" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-primary/15 text-primary">{{ deposits | length }}</span>
+                            </div>
+                            <div id="deposits-list" class="space-y-3 max-h-[680px] overflow-y-auto pr-1">
+                                <!-- Se renderiza dinámicamente con JS -->
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Columna derecha: Generador e Informe de Rendición -->
+                    <div class="lg:col-span-8 space-y-5">
+
+                        <!-- Barra de parámetros del informe -->
+                        <div class="glass-card rounded-3xl p-5 no-print">
+                            <div class="flex items-center justify-between mb-3">
+                                <h2 class="text-xs font-bold uppercase tracking-widest text-slate-400">Parámetros del Informe</h2>
+                                <span id="report-status-pill" class="text-[11px] font-semibold text-slate-400">Selecciona un depósito</span>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 items-end">
+                                <div>
+                                    <label class="block text-[11px] font-bold text-slate-400 uppercase mb-1">Depósito</label>
+                                    <select id="report-deposit-select" onchange="onSelectDepositChange()" class="form-input text-xs w-full">
+                                        <option value="">— Seleccionar —</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-[11px] font-bold text-slate-400 uppercase mb-1">Fecha de corte</label>
+                                    <input type="date" id="report-cutoff-date" value="{{ today_str }}" onchange="loadDepositReport()" class="form-input text-xs w-full">
+                                </div>
+                                <div>
+                                    <label class="block text-[11px] font-bold text-slate-400 uppercase mb-1">Método de pago</label>
+                                    <select id="report-payment-method" onchange="loadDepositReport()" class="form-input text-xs w-full">
+                                        <option value="">Todos los métodos</option>
+                                        {% for pm in payment_methods %}
+                                        <option value="{{ pm }}">{{ pm }}</option>
+                                        {% endfor %}
+                                    </select>
+                                </div>
+                                <div class="flex items-center gap-2 pb-2">
+                                    <input type="checkbox" id="report-include-debt" onchange="loadDepositReport()" class="rounded border-slate-600 text-primary focus:ring-primary">
+                                    <label for="report-include-debt" class="text-xs text-slate-300 cursor-pointer select-none">Incluir Deudas / Préstamos</label>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Hoja del Informe (imprimible) -->
+                        <div id="report-sheet" class="glass-card rounded-3xl p-6 md:p-8">
+                            <div id="report-empty-state" class="text-center py-14">
+                                <div class="w-14 h-14 mx-auto rounded-2xl bg-primary/10 text-primary flex items-center justify-center mb-4">
+                                    <i data-lucide="file-spreadsheet" class="w-7 h-7"></i>
+                                </div>
+                                <h3 class="text-lg font-bold text-slate-900 dark:text-white">Sin depósito seleccionado</h3>
+                                <p class="text-xs text-slate-400 mt-1 max-w-md mx-auto">
+                                    Registra tu primer depósito o elige uno de la lista izquierda para ver el desglose de gastos y saldo restante a la fecha que necesites.
+                                </p>
+                                <button onclick="openDepositModal()" class="no-print mt-5 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-primary text-white text-xs font-bold">
+                                    <i data-lucide="plus" class="w-4 h-4"></i> Registrar mi primer depósito
+                                </button>
+                            </div>
+
+                            <div id="report-content" class="hidden space-y-6">
+                                <!-- Encabezado formal -->
+                                <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-700/60">
+                                    <div>
+                                        <p class="text-[10px] font-bold uppercase tracking-widest text-primary">Informe Oficial de Auditoría y Rendición de Depósito</p>
+                                        <h2 id="rep-concept" class="text-2xl font-heading font-extrabold text-slate-900 dark:text-white mt-1">—</h2>
+                                        <p id="rep-period" class="text-xs text-slate-400 mt-1">—</p>
+                                        <p id="rep-notes" class="text-xs text-slate-400 mt-1 italic hidden"></p>
+                                    </div>
+                                    <div class="text-left sm:text-right text-xs text-slate-400 space-y-1">
+                                        <div><span class="font-semibold">Folio Depósito:</span> <span id="rep-folio" class="font-bold text-slate-700 dark:text-slate-200">—</span></div>
+                                        <div><span class="font-semibold">Cuenta / Método:</span> <span id="rep-method" class="font-bold text-slate-700 dark:text-slate-200">—</span></div>
+                                        <div><span class="font-semibold">Filtro aplicado:</span> <span id="rep-filter-method" class="font-bold text-slate-700 dark:text-slate-200">TODOS</span></div>
+                                        <div><span class="font-semibold">Generado:</span> <span id="rep-generated-at">—</span></div>
+                                    </div>
+                                </div>
+
+                                <!-- Alerta si fecha de corte < fecha de depósito -->
+                                <div id="rep-invalid-range" class="hidden rounded-2xl bg-amber-500/15 border border-amber-500/40 p-3 text-xs text-amber-300 font-semibold">
+                                    La fecha de corte seleccionada es anterior a la fecha del depósito. Elige una fecha igual o posterior al depósito.
+                                </div>
+
+                                <!-- Tarjetas KPI -->
+                                <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                                    <div class="print-box rounded-2xl p-4 bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/50">
+                                        <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Depositado</p>
+                                        <p id="kpi-deposit" class="text-xl md:text-2xl font-heading font-extrabold text-slate-900 dark:text-white mt-1">$0.00</p>
+                                    </div>
+                                    <div class="print-box rounded-2xl p-4 bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/50">
+                                        <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Gastado al corte</p>
+                                        <p id="kpi-spent" class="text-xl md:text-2xl font-heading font-extrabold text-rose-500 mt-1">$0.00</p>
+                                        <p id="kpi-count" class="text-[10px] text-slate-400 mt-0.5">0 movimientos</p>
+                                    </div>
+                                    <div class="print-box rounded-2xl p-4 bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/50">
+                                        <p id="kpi-remaining-label" class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Saldo Restante</p>
+                                        <p id="kpi-remaining" class="text-xl md:text-2xl font-heading font-extrabold text-emerald-500 mt-1">$0.00</p>
+                                    </div>
+                                    <div class="print-box rounded-2xl p-4 bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/50">
+                                        <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Consumido</p>
+                                        <p id="kpi-pct" class="text-xl md:text-2xl font-heading font-extrabold text-primary mt-1">0.0%</p>
+                                        <p id="kpi-burn" class="text-[10px] text-slate-400 mt-0.5">$0.00 / día</p>
+                                    </div>
+                                </div>
+
+                                <!-- Barra de progreso -->
+                                <div>
+                                    <div class="flex justify-between text-[11px] font-bold text-slate-400 mb-1.5">
+                                        <span>Avance del consumo del depósito</span>
+                                        <span id="rep-bar-label">0.0%</span>
+                                    </div>
+                                    <div class="w-full h-3 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                        <div id="rep-progress-bar" class="h-full rounded-full bg-emerald-500 transition-all duration-300" style="width: 0%;"></div>
+                                    </div>
+                                </div>
+
+                                <!-- Desglose por Categoría y Top Comercios (Resumen) -->
+                                <div class="grid grid-cols-1 md:grid-cols-12 gap-5">
+                                    <div class="md:col-span-7">
+                                        <h3 class="text-xs font-bold uppercase tracking-widest text-slate-400 mb-3">Resumen por Categoría</h3>
+                                        <div id="rep-categories" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                            <!-- Dinámico -->
+                                        </div>
+                                    </div>
+                                    <div class="md:col-span-5">
+                                        <h3 class="text-xs font-bold uppercase tracking-widest text-slate-400 mb-3">Principales Comercios / Destinos</h3>
+                                        <div id="rep-top-merchants" class="space-y-2">
+                                            <!-- Dinámico -->
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <!-- Tabla cronológica completa de transacciones para auditoría -->
+                                <div>
+                                    <div class="flex items-center justify-between mb-3">
+                                        <h3 class="text-xs font-bold uppercase tracking-widest text-slate-400">Detalle Completo de Transacciones Auditadas</h3>
+                                        <span id="rep-tx-audit-badge" class="text-[11px] font-bold text-slate-400">0 registros</span>
+                                    </div>
+                                    <div class="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
+                                        <table class="w-full text-left border-collapse text-xs">
+                                            <thead>
+                                                <tr class="bg-slate-100 dark:bg-slate-800/80 text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                                                    <th class="p-3">ID</th>
+                                                    <th class="p-3">Fecha</th>
+                                                    <th class="p-3">Comercio</th>
+                                                    <th class="p-3">Categoría</th>
+                                                    <th class="p-3">Tipo</th>
+                                                    <th class="p-3">Método</th>
+                                                    <th class="p-3">Detalle</th>
+                                                    <th class="p-3 text-right">Gasto</th>
+                                                    <th class="p-3 text-right">Saldo tras gasto</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody id="rep-expenses-tbody" class="divide-y divide-slate-200 dark:divide-slate-800/60">
+                                                <!-- Dinámico -->
+                                            </tbody>
+                                            <tfoot id="rep-expenses-tfoot">
+                                                <!-- Dinámico -->
+                                            </tfoot>
+                                        </table>
+                                    </div>
+                                </div>
+
+                                <!-- Bloque de conciliación y firmas para auditoría PDF -->
+                                <div class="print-only pt-6 mt-6 border-t border-slate-300">
+                                    <div class="print-box rounded-xl p-3 mb-6 text-xs">
+                                        <p class="font-bold uppercase tracking-wider text-slate-600 mb-1">Resumen de Conciliación para Auditoría</p>
+                                        <p id="rep-audit-summary-line" class="text-slate-800 font-semibold">—</p>
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-10 pt-6 text-center text-xs text-slate-600">
+                                        <div>
+                                            <div class="border-t border-slate-400 pt-2 font-bold">Elaboró / Responsable del Fondo</div>
+                                        </div>
+                                        <div>
+                                            <div class="border-t border-slate-400 pt-2 font-bold">Revisó / Auditoría</div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Modal: Registrar / Editar Depósito -->
+<div id="deposit-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+    <div class="glass-card rounded-3xl w-full max-w-md p-6 border border-slate-700/60 shadow-2xl">
+        <div class="flex items-center justify-between mb-5">
+            <h3 id="modal-title" class="text-lg font-heading font-bold text-slate-900 dark:text-white">Registrar Depósito</h3>
+            <button onclick="closeDepositModal()" class="text-slate-400 hover:text-white p-1">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <form id="deposit-form" onsubmit="saveDeposit(event)" class="space-y-4">
+            <input type="hidden" id="dep-id" value="">
+            <div class="grid grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-400 uppercase mb-1">Fecha de ingreso</label>
+                    <input type="date" id="dep-date" required value="{{ today_str }}" class="form-input text-xs w-full">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-400 uppercase mb-1">Monto ($)</label>
+                    <input type="number" id="dep-amount" required step="0.01" min="0.01" placeholder="Ej. 15000.00" class="form-input text-xs w-full">
+                </div>
+            </div>
+            <div>
+                <label class="block text-[11px] font-bold text-slate-400 uppercase mb-1">Concepto / Origen</label>
+                <input type="text" id="dep-concept" required placeholder="Ej. Quincena, Pago cliente, Caja chica..." class="form-input text-xs w-full">
+            </div>
+            <div>
+                <label class="block text-[11px] font-bold text-slate-400 uppercase mb-1">Cuenta / Método de pago</label>
+                <select id="dep-method" class="form-input text-xs w-full">
+                    <option value="TRANSFERENCIA">TRANSFERENCIA</option>
+                    <option value="TARJETA">TARJETA</option>
+                    <option value="EFECTIVO">EFECTIVO</option>
+                </select>
+            </div>
+            <div>
+                <label class="block text-[11px] font-bold text-slate-400 uppercase mb-1">Notas (opcional)</label>
+                <textarea id="dep-notes" rows="2" placeholder="Referencia, folio o comentarios..." class="form-input text-xs w-full resize-none"></textarea>
+            </div>
+            <div id="dep-form-error" class="hidden text-xs text-rose-400 font-semibold"></div>
+            <div class="flex justify-end gap-2 pt-2">
+                <button type="button" onclick="closeDepositModal()" class="px-4 py-2 rounded-xl bg-slate-700/60 hover:bg-slate-700 text-slate-200 text-xs font-bold">Cancelar</button>
+                <button type="submit" id="dep-submit-btn" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold">Guardar Depósito</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+let DEPOSITS = JSON.parse(document.getElementById('deposits-initial-data').textContent || '[]');
+let SELECTED_DEPOSIT_ID = null;
+
+function fmtMoney(n) {
+    const val = Number(n || 0);
+    const sign = val < 0 ? '-' : '';
+    return sign + '$' + Math.abs(val).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function escapeHtml(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function renderDepositsList() {
+    const listEl = document.getElementById('deposits-list');
+    const selectEl = document.getElementById('report-deposit-select');
+    const badgeEl = document.getElementById('deposits-count-badge');
+    badgeEl.textContent = DEPOSITS.length;
+
+    selectEl.innerHTML = '<option value="">— Seleccionar —</option>' + DEPOSITS.map(d =>
+        `<option value="${d.id}" ${Number(SELECTED_DEPOSIT_ID) === Number(d.id) ? 'selected' : ''}>${escapeHtml(d.date_label)} · ${escapeHtml(d.concept)} (${fmtMoney(d.amount)})</option>`
+    ).join('');
+
+    if (!DEPOSITS.length) {
+        listEl.innerHTML = `<div class="text-center py-8 text-xs text-slate-400">Aún no hay depósitos registrados.<br>Haz clic en <strong>Nuevo Depósito</strong> para comenzar.</div>`;
+        return;
+    }
+
+    listEl.innerHTML = DEPOSITS.map(d => {
+        const isActive = Number(SELECTED_DEPOSIT_ID) === Number(d.id);
+        const remClass = d.is_overdraft ? 'text-rose-500' : 'text-emerald-500';
+        const barPct = Math.min(100, Math.max(0, Number(d.consumed_pct || 0)));
+        const barColor = d.is_overdraft ? 'bg-rose-500' : (barPct >= 80 ? 'bg-amber-500' : 'bg-emerald-500');
+        return `
+            <div onclick="selectDeposit(${d.id})" class="cursor-pointer rounded-2xl p-4 border border-slate-200 dark:border-slate-700/60 bg-slate-50/70 dark:bg-slate-800/40 hover:border-primary/60 transition-all ${isActive ? 'deposit-card-active' : ''}">
+                <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                        <p class="text-xs font-extrabold text-slate-900 dark:text-white truncate">${escapeHtml(d.concept)}</p>
+                        <p class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(d.date_label)} · ${escapeHtml(d.payment_method)}</p>
+                    </div>
+                    <span class="text-sm font-heading font-extrabold text-primary whitespace-nowrap">${fmtMoney(d.amount)}</span>
+                </div>
+                <div class="mt-3">
+                    <div class="flex justify-between text-[10px] font-semibold text-slate-400 mb-1">
+                        <span>Gastado: ${fmtMoney(d.spent_to_date)} (${Number(d.consumed_pct || 0).toFixed(1)}%)</span>
+                        <span class="${remClass} font-bold">${d.is_overdraft ? 'Sobregiro: ' : 'Saldo: '}${fmtMoney(d.remaining_to_date)}</span>
+                    </div>
+                    <div class="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                        <div class="h-full rounded-full ${barColor}" style="width:${barPct}%"></div>
+                    </div>
+                </div>
+                <div class="mt-3 flex justify-end gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/40">
+                    <button type="button" onclick="event.stopPropagation(); openDepositModal(${d.id})" class="text-[11px] font-bold text-slate-400 hover:text-primary px-2 py-0.5">Editar</button>
+                    <button type="button" onclick="event.stopPropagation(); deleteDeposit(${d.id})" class="text-[11px] font-bold text-rose-400 hover:text-rose-300 px-2 py-0.5">Eliminar</button>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+function selectDeposit(id) {
+    SELECTED_DEPOSIT_ID = Number(id);
+    document.getElementById('report-deposit-select').value = String(id);
+    renderDepositsList();
+    loadDepositReport();
+}
+
+function onSelectDepositChange() {
+    const val = document.getElementById('report-deposit-select').value;
+    SELECTED_DEPOSIT_ID = val ? Number(val) : null;
+    renderDepositsList();
+    loadDepositReport();
+}
+
+async function refreshDeposits(keepSelectedId = null) {
+    const resp = await fetch('/api/deposits');
+    const data = await resp.json();
+    if (data.success) {
+        DEPOSITS = data.deposits || [];
+        if (keepSelectedId && DEPOSITS.some(d => Number(d.id) === Number(keepSelectedId))) {
+            SELECTED_DEPOSIT_ID = Number(keepSelectedId);
+        } else if (DEPOSITS.length && !DEPOSITS.some(d => Number(d.id) === Number(SELECTED_DEPOSIT_ID))) {
+            SELECTED_DEPOSIT_ID = DEPOSITS[0].id;
+        } else if (!DEPOSITS.length) {
+            SELECTED_DEPOSIT_ID = null;
+        }
+        renderDepositsList();
+        await loadDepositReport();
+    }
+}
+
+async function loadDepositReport() {
+    const emptyEl = document.getElementById('report-empty-state');
+    const contentEl = document.getElementById('report-content');
+    const printBtn = document.getElementById('btn-print-report');
+    const statusPill = document.getElementById('report-status-pill');
+
+    if (!SELECTED_DEPOSIT_ID) {
+        emptyEl.classList.remove('hidden');
+        contentEl.classList.add('hidden');
+        printBtn.disabled = true;
+        statusPill.textContent = 'Selecciona un depósito';
+        return;
+    }
+
+    const cutoff = document.getElementById('report-cutoff-date').value;
+    const pm = document.getElementById('report-payment-method').value;
+    const incDebt = document.getElementById('report-include-debt').checked ? '1' : '0';
+
+    statusPill.textContent = 'Calculando informe...';
+    const qs = new URLSearchParams({ cutoff, payment_method: pm, include_debt_loan: incDebt });
+    const resp = await fetch(`/api/deposits/${SELECTED_DEPOSIT_ID}/report?${qs.toString()}`);
+    const data = await resp.json();
+    if (!data.success || !data.report) {
+        statusPill.textContent = data.message || 'Error al cargar informe';
+        return;
+    }
+
+    const rep = data.report;
+    const dep = rep.deposit;
+    const sum = rep.summary;
+    const flt = rep.filters;
+
+    emptyEl.classList.add('hidden');
+    contentEl.classList.remove('hidden');
+    printBtn.disabled = false;
+    statusPill.textContent = `Corte al ${flt.cutoff_label} · ${sum.expense_count} gastos`;
+
+    document.getElementById('rep-concept').textContent = dep.concept;
+    document.getElementById('rep-period').textContent = `Periodo: del ${dep.date_label} al ${flt.cutoff_label} (${sum.days_elapsed} días)`;
+    const notesEl = document.getElementById('rep-notes');
+    if (dep.notes) {
+        notesEl.textContent = `Notas: ${dep.notes}`;
+        notesEl.classList.remove('hidden');
+    } else {
+        notesEl.classList.add('hidden');
+    }
+    document.getElementById('rep-folio').textContent = `#DEP-${dep.id}`;
+    document.getElementById('rep-method').textContent = dep.payment_method;
+    document.getElementById('rep-filter-method').textContent = flt.payment_method + (flt.include_debt_loan ? ' (+ Deudas/Préstamos)' : '');
+    document.getElementById('rep-generated-at').textContent = rep.generated_at;
+    document.getElementById('rep-tx-audit-badge').textContent = `${sum.expense_count} transacci${sum.expense_count === 1 ? 'ón' : 'ones'} auditada${sum.expense_count === 1 ? '' : 's'}`;
+    document.getElementById('rep-audit-summary-line').textContent =
+        `Depósito #DEP-${dep.id} (${dep.date_label}): ${fmtMoney(sum.deposit_amount)} recibido − ${fmtMoney(sum.total_spent)} gastado en ${sum.expense_count} transacciones = ${fmtMoney(sum.remaining_balance)} (${sum.is_overdraft ? 'Sobregiro' : 'Saldo disponible'}) al ${flt.cutoff_label}.`;
+
+    document.getElementById('rep-invalid-range').classList.toggle('hidden', !sum.invalid_range);
+
+    document.getElementById('kpi-deposit').textContent = fmtMoney(sum.deposit_amount);
+    document.getElementById('kpi-spent').textContent = fmtMoney(sum.total_spent);
+    document.getElementById('kpi-count').textContent = `${sum.expense_count} movimiento${sum.expense_count === 1 ? '' : 's'}`;
+
+    const remLabel = document.getElementById('kpi-remaining-label');
+    const remEl = document.getElementById('kpi-remaining');
+    remLabel.textContent = sum.is_overdraft ? 'Sobregiro' : 'Saldo Restante';
+    remEl.textContent = fmtMoney(sum.remaining_balance);
+    remEl.className = `text-xl md:text-2xl font-heading font-extrabold mt-1 ${sum.is_overdraft ? 'text-rose-500' : 'text-emerald-500'}`;
+
+    document.getElementById('kpi-pct').textContent = `${Number(sum.consumed_pct).toFixed(1)}%`;
+    document.getElementById('kpi-burn').textContent = `${fmtMoney(sum.daily_burn_rate)} / día`;
+
+    const barPct = Math.min(100, Math.max(0, Number(sum.consumed_pct)));
+    const barEl = document.getElementById('rep-progress-bar');
+    barEl.style.width = `${barPct}%`;
+    barEl.className = `h-full rounded-full transition-all duration-300 ${sum.is_overdraft ? 'bg-rose-500' : (barPct >= 80 ? 'bg-amber-500' : 'bg-emerald-500')}`;
+    document.getElementById('rep-bar-label').textContent = `${Number(sum.consumed_pct).toFixed(1)}% consumido`;
+
+    // Categorías
+    const catsEl = document.getElementById('rep-categories');
+    if (!rep.by_category.length) {
+        catsEl.innerHTML = `<div class="col-span-full text-xs text-slate-400 py-3">Sin gastos registrados en este periodo.</div>`;
+    } else {
+        catsEl.innerHTML = rep.by_category.map(c => `
+            <div class="print-box rounded-2xl p-3.5 bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50">
+                <div class="flex justify-between items-center text-xs mb-1.5">
+                    <span class="font-bold text-slate-800 dark:text-slate-100">${escapeHtml(c.category)} <small class="text-slate-400 font-normal">(${c.count})</small></span>
+                    <span class="font-extrabold text-slate-900 dark:text-white">${fmtMoney(c.total)} <small class="text-slate-400 font-semibold">(${c.pct_of_deposit}%)</small></span>
+                </div>
+                <div class="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                    <div class="h-full rounded-full bg-primary" style="width:${Math.min(100, c.pct_of_spent)}%"></div>
+                </div>
+            </div>
+        `).join('');
+    }
+
+    // Top Comercios
+    const merchantsEl = document.getElementById('rep-top-merchants');
+    if (!rep.top_merchants || !rep.top_merchants.length) {
+        merchantsEl.innerHTML = `<div class="text-xs text-slate-400 py-3">Sin comercios en este periodo.</div>`;
+    } else {
+        merchantsEl.innerHTML = rep.top_merchants.map(m => `
+            <div class="print-box rounded-xl px-3.5 py-2.5 bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 flex items-center justify-between text-xs">
+                <span class="font-bold text-slate-800 dark:text-slate-100">${escapeHtml(m.merchant)} <small class="text-slate-400 font-normal">(${m.count} mov.)</small></span>
+                <span class="font-extrabold text-rose-500 whitespace-nowrap">${fmtMoney(m.total)}</span>
+            </div>
+        `).join('');
+    }
+
+    // Tabla cronológica completa para auditoría
+    const tbody = document.getElementById('rep-expenses-tbody');
+    const tfoot = document.getElementById('rep-expenses-tfoot');
+    if (!rep.expenses.length) {
+        tbody.innerHTML = `<tr><td colspan="9" class="p-6 text-center text-slate-400">No se encontraron transacciones entre el ${escapeHtml(dep.date_label)} y el ${escapeHtml(flt.cutoff_label)}.</td></tr>`;
+        tfoot.innerHTML = '';
+    } else {
+        tbody.innerHTML = rep.expenses.map(e => {
+            const balClass = e.running_balance < 0 ? 'text-rose-500' : 'text-emerald-500';
+            return `
+                <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td class="p-3 whitespace-nowrap text-[11px] font-bold text-slate-400">#${escapeHtml(e.id || '—')}</td>
+                    <td class="p-3 whitespace-nowrap font-semibold text-slate-500 dark:text-slate-300">${escapeHtml(e.date_label)}</td>
+                    <td class="p-3 font-bold text-slate-900 dark:text-white">${escapeHtml(e.merchant)}</td>
+                    <td class="p-3"><span class="px-2 py-0.5 rounded-lg bg-primary/10 text-primary text-[10px] font-bold">${escapeHtml(e.category)}</span></td>
+                    <td class="p-3 whitespace-nowrap text-slate-500 dark:text-slate-400">${escapeHtml(e.type || 'Normal')}</td>
+                    <td class="p-3 whitespace-nowrap text-slate-500 dark:text-slate-400">${escapeHtml(e.payment_method)}</td>
+                    <td class="p-3 text-slate-500 dark:text-slate-400 max-w-[220px] truncate audit-detail-cell" title="${escapeHtml(e.details)}">${escapeHtml(e.details || '—')}</td>
+                    <td class="p-3 text-right font-bold text-rose-500 whitespace-nowrap">-${fmtMoney(e.total)}</td>
+                    <td class="p-3 text-right font-extrabold ${balClass} whitespace-nowrap">${fmtMoney(e.running_balance)}</td>
+                </tr>
+            `;
+        }).join('');
+        const finalClass = sum.remaining_balance < 0 ? 'text-rose-500' : 'text-emerald-500';
+        tfoot.innerHTML = `
+            <tr class="bg-slate-100 dark:bg-slate-800/80 font-extrabold">
+                <td colspan="7" class="p-3 text-right uppercase text-[11px] tracking-wider text-slate-500 dark:text-slate-300">Totales al ${escapeHtml(flt.cutoff_label)} (${sum.expense_count} transacciones)</td>
+                <td class="p-3 text-right text-rose-500 whitespace-nowrap">-${fmtMoney(sum.total_spent)}</td>
+                <td class="p-3 text-right ${finalClass} whitespace-nowrap">${fmtMoney(sum.remaining_balance)}</td>
+            </tr>
+        `;
+    }
+}
+
+function openDepositModal(editId = null) {
+    const modal = document.getElementById('deposit-modal');
+    const errEl = document.getElementById('dep-form-error');
+    errEl.classList.add('hidden');
+    if (editId) {
+        const d = DEPOSITS.find(x => Number(x.id) === Number(editId));
+        if (!d) return;
+        document.getElementById('modal-title').textContent = 'Editar Depósito';
+        document.getElementById('dep-id').value = d.id;
+        document.getElementById('dep-date').value = d.date;
+        document.getElementById('dep-amount').value = d.amount;
+        document.getElementById('dep-concept').value = d.concept;
+        document.getElementById('dep-method').value = d.payment_method || 'TRANSFERENCIA';
+        document.getElementById('dep-notes').value = d.notes || '';
+        document.getElementById('dep-submit-btn').textContent = 'Actualizar Depósito';
+    } else {
+        document.getElementById('modal-title').textContent = 'Registrar Depósito';
+        document.getElementById('dep-id').value = '';
+        document.getElementById('dep-date').value = '{{ today_str }}';
+        document.getElementById('dep-amount').value = '';
+        document.getElementById('dep-concept').value = '';
+        document.getElementById('dep-method').value = 'TRANSFERENCIA';
+        document.getElementById('dep-notes').value = '';
+        document.getElementById('dep-submit-btn').textContent = 'Guardar Depósito';
+    }
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    setTimeout(() => document.getElementById('dep-amount').focus(), 50);
+}
+
+function closeDepositModal() {
+    const modal = document.getElementById('deposit-modal');
+    modal.classList.add('hidden');
+    modal.classList.remove('flex');
+}
+
+async function saveDeposit(ev) {
+    ev.preventDefault();
+    const errEl = document.getElementById('dep-form-error');
+    errEl.classList.add('hidden');
+    const editId = document.getElementById('dep-id').value;
+    const payload = {
+        date: document.getElementById('dep-date').value,
+        amount: parseFloat(document.getElementById('dep-amount').value),
+        concept: document.getElementById('dep-concept').value.trim(),
+        payment_method: document.getElementById('dep-method').value,
+        notes: document.getElementById('dep-notes').value.trim()
+    };
+    const url = editId ? `/api/deposits/${editId}/update` : '/api/deposits';
+    const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (!data.success) {
+        errEl.textContent = data.message || 'No se pudo guardar el depósito';
+        errEl.classList.remove('hidden');
+        return;
+    }
+    closeDepositModal();
+    await refreshDeposits(editId ? Number(editId) : null);
+}
+
+async function deleteDeposit(id) {
+    if (!confirm('¿Eliminar este depósito? Los gastos no se borrarán, solo el registro del depósito.')) return;
+    const resp = await fetch(`/api/deposits/${id}/delete`, { method: 'POST' });
+    const data = await resp.json();
+    if (data.success) {
+        if (Number(SELECTED_DEPOSIT_ID) === Number(id)) SELECTED_DEPOSIT_ID = null;
+        await refreshDeposits();
+    } else {
+        alert(data.message || 'Error al eliminar');
+    }
+}
+
+function printDepositReport() {
+    window.print();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    if (window.lucide) lucide.createIcons();
+    if (DEPOSITS.length) {
+        SELECTED_DEPOSIT_ID = DEPOSITS[0].id;
+    }
+    renderDepositsList();
+    if (SELECTED_DEPOSIT_ID) {
+        loadDepositReport();
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('new') === '1') {
+        openDepositModal();
+    }
+});
+</script>
+</body>
+</html>

@@ -19,6 +19,8 @@ def _mxn_bars(frame, fx):
     bars.index = pd.to_datetime(bars.index, utc=True).normalize()
     bars = bars[~bars.index.duplicated(keep="last")]
     if frame.attrs.get("currency") == "USD":
+        if fx.empty or not isinstance(fx.index, pd.DatetimeIndex):
+            return bars.iloc[0:0]
         # The same day's FX close is unknown at the simulated equity open.
         previous_dates = bars.index - pd.Timedelta(days=1)
         opening_fx = fx.reindex(previous_dates, method="ffill", tolerance=pd.Timedelta(days=3))
@@ -104,7 +106,7 @@ def _fourier_study(closes, hold, sell, horizon):
 
 
 def build_portfolio_statistics(rows, histories, fx_history):
-    fx = pd.Series(dtype=float, name="fx")
+    fx = pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"), name="fx")
     fx_date = None
     if fx_history is not None and not fx_history.empty:
         fx = fx_history["Close"].rename("fx").copy()

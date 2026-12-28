@@ -62,6 +62,7 @@
         <div class="sidebar-nav">
             <a href="/dashboard" class="menu-item"><i data-lucide="layout-grid"></i> Dashboard</a>
             <a href="/transactions" class="menu-item"><i data-lucide="receipt"></i> Transacciones</a>
+            <a href="/deposits" class="menu-item"><i data-lucide="landmark"></i> Depósitos</a>
             <a href="/details" class="menu-item"><i data-lucide="activity"></i> Analíticos</a>
             <a href="/bolsa" class="menu-item"><i data-lucide="trending-up"></i> Inversiones IA</a>
         </div>
@@ -70,6 +71,9 @@
         <div class="topbar-modern">
             <div class="breadcrumb text-sm font-semibold text-slate-400">Plataforma / Resumen</div>
             <div style="display: flex; align-items: center; gap: 12px;">
+                <a href="/deposits?new=1" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors" title="Registrar un depósito y rendir informe">
+                    <i data-lucide="landmark" class="w-4 h-4"></i> + Depósito
+                </a>
                 <button onclick="sendDashboardToTelegram()" class="icon-btn" title="Enviar a Telegram">
                     <i data-lucide="send"></i>
                 </button>

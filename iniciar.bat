@@ -153,7 +153,7 @@ if "%APP_CHECK_ONLY%"=="0" pause
 exit /b 1
 
 :update_source
-if not exist ".git" (
+if not exist "..\.git" (
     echo [AVISO] Copia descargada sin Git. Se abrira la version local.
     exit /b 0
 )

@@ -99,6 +99,26 @@ BEGIN
     UPDATE app_settings SET updated_at = CURRENT_TIMESTAMP WHERE key = NEW.key;
 END;
 
+-- Deposits table (incoming funds for accountability reports)
+CREATE TABLE IF NOT EXISTS deposits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    date TEXT NOT NULL,  -- Format: YYYY-MM-DD
+    amount REAL NOT NULL,
+    concept TEXT NOT NULL,
+    payment_method TEXT NOT NULL DEFAULT 'TRANSFERENCIA',
+    notes TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_deposits_date ON deposits(date DESC);
+
+CREATE TRIGGER IF NOT EXISTS update_deposits_timestamp
+AFTER UPDATE ON deposits
+BEGIN
+    UPDATE deposits SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
+END;
+
 -- ================================================================
 -- Email log table: evitar procesar el mismo correo dos veces
 -- ================================================================

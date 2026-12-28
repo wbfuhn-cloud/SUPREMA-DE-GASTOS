@@ -31,6 +31,13 @@ class BaseDatabaseManager:
             return True, self.get_setting(key)
         except Exception:
             return False, None
+    def ensure_deposits_table(self): pass
+    def add_deposit(self, data: Dict) -> Tuple[bool, str]: pass
+    def get_deposits(self, limit: int = 200) -> List[Dict]: pass
+    def get_deposit(self, deposit_id: int) -> Optional[Dict]: pass
+    def update_deposit(self, deposit_id: int, data: Dict) -> Tuple[bool, str]: pass
+    def delete_deposit(self, deposit_id: int) -> Tuple[bool, str]: pass
+    def get_expenses_in_range(self, start_date: str, end_date: str, payment_method: Optional[str] = None, include_debt_loan: bool = False) -> List[Dict]: pass
 
 SPANISH_MONTHS = [
     'ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO',
@@ -122,6 +129,7 @@ class LocalDatabaseManager(BaseDatabaseManager):
             if not cursor.fetchone():
                 cursor.execute('''CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)''')
                 conn.commit()
+            self.ensure_deposits_table()
         except sqlite3.Error as e:
             self._logger.error(f"Error inicializando DB: {e}")
 
@@ -380,6 +388,131 @@ class LocalDatabaseManager(BaseDatabaseManager):
             except sqlite3.Error as e:
                 self._logger.error(f"Error logging email: {e}")
 
+    def ensure_deposits_table(self):
+        with self._write_lock:
+            try:
+                conn = self._get_connection()
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS deposits (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        date TEXT NOT NULL,
+                        amount REAL NOT NULL,
+                        concept TEXT NOT NULL,
+                        payment_method TEXT NOT NULL DEFAULT 'TRANSFERENCIA',
+                        notes TEXT,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_deposits_date ON deposits(date DESC)")
+                conn.commit()
+            except sqlite3.Error as e:
+                self._logger.error(f"Error creating deposits table: {e}")
+
+    def add_deposit(self, data: Dict) -> Tuple[bool, str]:
+        self.ensure_deposits_table()
+        with self._write_lock:
+            conn = self._get_connection()
+            try:
+                date_val = str(data.get('date') or datetime.now().strftime('%Y-%m-%d'))[:10]
+                amount_val = float(data.get('amount', 0) or 0)
+                concept_val = str(data.get('concept') or 'DEPÓSITO').strip().upper()
+                method_val = str(data.get('payment_method') or 'TRANSFERENCIA').strip().upper()
+                notes_val = str(data.get('notes') or '').strip()
+                if amount_val <= 0:
+                    return False, "El monto del depósito debe ser mayor a 0"
+                conn.execute("""
+                    INSERT INTO deposits (date, amount, concept, payment_method, notes)
+                    VALUES (?, ?, ?, ?, ?)
+                """, (date_val, amount_val, concept_val, method_val, notes_val))
+                conn.commit()
+                last_id = conn.execute('SELECT last_insert_rowid()').fetchone()[0]
+                return True, f"Depósito guardado (ID: {last_id})"
+            except (sqlite3.Error, ValueError, TypeError) as e:
+                return False, f"Error al guardar depósito: {e}"
+
+    def get_deposits(self, limit: int = 200) -> List[Dict]:
+        self.ensure_deposits_table()
+        try:
+            conn = self._get_connection()
+            query = 'SELECT * FROM deposits ORDER BY date DESC, id DESC'
+            if limit > 0:
+                query += f' LIMIT {int(limit)}'
+            rows = conn.execute(query).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.Error as e:
+            self._logger.error(f"Error getting deposits: {e}")
+            return []
+
+    def get_deposit(self, deposit_id: int) -> Optional[Dict]:
+        self.ensure_deposits_table()
+        try:
+            conn = self._get_connection()
+            row = conn.execute('SELECT * FROM deposits WHERE id = ?', (int(deposit_id),)).fetchone()
+            return dict(row) if row else None
+        except sqlite3.Error as e:
+            self._logger.error(f"Error getting deposit {deposit_id}: {e}")
+            return None
+
+    def update_deposit(self, deposit_id: int, data: Dict) -> Tuple[bool, str]:
+        self.ensure_deposits_table()
+        allowed = {'date', 'amount', 'concept', 'payment_method', 'notes'}
+        fields = {}
+        for k, v in data.items():
+            if k not in allowed:
+                continue
+            if k == 'amount':
+                val = float(v)
+                if val <= 0:
+                    return False, "El monto del depósito debe ser mayor a 0"
+                fields[k] = val
+            elif k in ('concept', 'payment_method'):
+                fields[k] = str(v or '').strip().upper()
+            elif k == 'date':
+                fields[k] = str(v or '')[:10]
+            else:
+                fields[k] = str(v or '').strip()
+        if not fields:
+            return False, "No hay campos válidos para actualizar"
+        with self._write_lock:
+            conn = self._get_connection()
+            try:
+                set_clause = ', '.join(f"{k} = ?" for k in fields)
+                values = list(fields.values()) + [int(deposit_id)]
+                conn.execute(f"UPDATE deposits SET {set_clause}, updated_at = CURRENT_TIMESTAMP WHERE id = ?", values)
+                conn.commit()
+                return True, f"Depósito {deposit_id} actualizado"
+            except sqlite3.Error as e:
+                return False, f"Error al actualizar depósito: {e}"
+
+    def delete_deposit(self, deposit_id: int) -> Tuple[bool, str]:
+        self.ensure_deposits_table()
+        with self._write_lock:
+            conn = self._get_connection()
+            try:
+                conn.execute("DELETE FROM deposits WHERE id = ?", (int(deposit_id),))
+                conn.commit()
+                return True, f"Depósito {deposit_id} eliminado"
+            except sqlite3.Error as e:
+                return False, f"Error al eliminar depósito: {e}"
+
+    def get_expenses_in_range(self, start_date: str, end_date: str, payment_method: Optional[str] = None, include_debt_loan: bool = False) -> List[Dict]:
+        try:
+            conn = self._get_connection()
+            sql = "SELECT * FROM expenses WHERE date >= ? AND date <= ? AND (status IS NULL OR status != 'unconfirmed')"
+            params: list = [str(start_date)[:10], str(end_date)[:10]]
+            if not include_debt_loan:
+                sql += " AND (type IS NULL OR type NOT IN ('Prestamo', 'Deuda'))"
+            if payment_method and str(payment_method).strip().upper() not in ('', 'TODOS', 'ALL'):
+                sql += " AND UPPER(TRIM(COALESCE(payment_method, ''))) = ?"
+                params.append(str(payment_method).strip().upper())
+            sql += " ORDER BY date ASC, id ASC"
+            rows = conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.Error as e:
+            self._logger.error(f"Error getting expenses in range: {e}")
+            return []
+
 
 class CloudflareDatabaseManager(BaseDatabaseManager):
     """Implementación conectada a Cloudflare D1 vía HTTP REST API."""
@@ -408,6 +541,7 @@ class CloudflareDatabaseManager(BaseDatabaseManager):
         self._cache_last_check: float = 0.0
         self._cache_ttl: float = 15.0
         self._cache_lock = threading.RLock()
+        self._deposits_table_ensured = False
 
         if not httpx:
             self._logger.error("La librería 'httpx' no está instalada. Ejecuta 'pip install httpx'")
@@ -637,6 +771,100 @@ class CloudflareDatabaseManager(BaseDatabaseManager):
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """
         self._execute(sql, [message_id, subject, received_at, expense_id, amount, merchant, status])
+
+    def ensure_deposits_table(self):
+        if self._deposits_table_ensured:
+            return
+        sql = """
+            CREATE TABLE IF NOT EXISTS deposits (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                amount REAL NOT NULL,
+                concept TEXT NOT NULL,
+                payment_method TEXT NOT NULL DEFAULT 'TRANSFERENCIA',
+                notes TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """
+        if self._execute(sql):
+            self._execute("CREATE INDEX IF NOT EXISTS idx_deposits_date ON deposits(date DESC)")
+            self._deposits_table_ensured = True
+
+    def add_deposit(self, data: Dict) -> Tuple[bool, str]:
+        self.ensure_deposits_table()
+        try:
+            date_val = str(data.get('date') or datetime.now().strftime('%Y-%m-%d'))[:10]
+            amount_val = float(data.get('amount', 0) or 0)
+            concept_val = str(data.get('concept') or 'DEPÓSITO').strip().upper()
+            method_val = str(data.get('payment_method') or 'TRANSFERENCIA').strip().upper()
+            notes_val = str(data.get('notes') or '').strip()
+            if amount_val <= 0:
+                return False, "El monto del depósito debe ser mayor a 0"
+        except (ValueError, TypeError) as e:
+            return False, f"Datos inválidos: {e}"
+        sql = """
+            INSERT INTO deposits (date, amount, concept, payment_method, notes)
+            VALUES (?, ?, ?, ?, ?)
+        """
+        success = self._execute(sql, [date_val, amount_val, concept_val, method_val, notes_val])
+        return (True, "Depósito guardado en la nube") if success else (False, "Error al guardar depósito en la nube")
+
+    def get_deposits(self, limit: int = 200) -> List[Dict]:
+        self.ensure_deposits_table()
+        query = 'SELECT * FROM deposits ORDER BY date DESC, id DESC'
+        if limit > 0:
+            query += f' LIMIT {int(limit)}'
+        return self._query(query)
+
+    def get_deposit(self, deposit_id: int) -> Optional[Dict]:
+        self.ensure_deposits_table()
+        res = self._query('SELECT * FROM deposits WHERE id = ?', [int(deposit_id)])
+        return res[0] if res else None
+
+    def update_deposit(self, deposit_id: int, data: Dict) -> Tuple[bool, str]:
+        self.ensure_deposits_table()
+        allowed = {'date', 'amount', 'concept', 'payment_method', 'notes'}
+        fields = {}
+        try:
+            for k, v in data.items():
+                if k not in allowed:
+                    continue
+                if k == 'amount':
+                    val = float(v)
+                    if val <= 0:
+                        return False, "El monto del depósito debe ser mayor a 0"
+                    fields[k] = val
+                elif k in ('concept', 'payment_method'):
+                    fields[k] = str(v or '').strip().upper()
+                elif k == 'date':
+                    fields[k] = str(v or '')[:10]
+                else:
+                    fields[k] = str(v or '').strip()
+        except (ValueError, TypeError) as e:
+            return False, f"Datos inválidos: {e}"
+        if not fields:
+            return False, "No hay campos válidos para actualizar"
+        set_clause = ', '.join(f"{k} = ?" for k in fields)
+        values = list(fields.values()) + [int(deposit_id)]
+        success = self._execute(f"UPDATE deposits SET {set_clause}, updated_at = CURRENT_TIMESTAMP WHERE id = ?", values)
+        return (True, f"Depósito {deposit_id} actualizado en la nube") if success else (False, "Error al actualizar depósito")
+
+    def delete_deposit(self, deposit_id: int) -> Tuple[bool, str]:
+        self.ensure_deposits_table()
+        success = self._execute("DELETE FROM deposits WHERE id = ?", [int(deposit_id)])
+        return (True, f"Depósito {deposit_id} eliminado de la nube") if success else (False, "Error al eliminar depósito")
+
+    def get_expenses_in_range(self, start_date: str, end_date: str, payment_method: Optional[str] = None, include_debt_loan: bool = False) -> List[Dict]:
+        sql = "SELECT * FROM expenses WHERE date >= ? AND date <= ? AND (status IS NULL OR status != 'unconfirmed')"
+        params: list = [str(start_date)[:10], str(end_date)[:10]]
+        if not include_debt_loan:
+            sql += " AND (type IS NULL OR type NOT IN ('Prestamo', 'Deuda'))"
+        if payment_method and str(payment_method).strip().upper() not in ('', 'TODOS', 'ALL'):
+            sql += " AND UPPER(TRIM(COALESCE(payment_method, ''))) = ?"
+            params.append(str(payment_method).strip().upper())
+        sql += " ORDER BY date ASC, id ASC"
+        return self._query(sql, params)
 
 # ---
 # Factoría inteligente que determina qué BD usar basándose en el .env

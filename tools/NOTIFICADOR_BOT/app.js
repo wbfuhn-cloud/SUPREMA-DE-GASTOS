@@ -274,7 +274,7 @@ async function loadMaturityStatus() {
     if (!banner || maturityRequestPending) return;
     maturityRequestPending = true;
     try {
-        const response = await fetch(`${API_URL}/bolsa/maturity`, {signal: AbortSignal.timeout(15000)});
+        const response = await fetch(`${API_URL}/bolsa/maturity`, {signal: AbortSignal.timeout(25000)});
         const data = await response.json();
         if (!response.ok || data.status !== 'ok') throw new Error(data.message || `HTTP ${response.status}`);
         const maturity = data.maturity || {};
@@ -1775,4 +1775,22 @@ async function refreshMarketBulletin() {
 document.addEventListener('DOMContentLoaded', () => {
     refreshMarketBulletin();
     setInterval(refreshMarketBulletin, 900000);
+});
+
+async function cloudMaturity(method) {
+    const output = document.getElementById('cloud-maturity');
+    try {
+        const response = await fetch(API_URL + '/bolsa/maturity/cloud', {method, signal: AbortSignal.timeout(15000)});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || 'Error de conexión con D1');
+        output.textContent = data.snapshot
+            ? 'Respaldo D1: ' + data.snapshot.score + '% · ' + new Date(data.snapshot.saved_at).toLocaleString('es-MX')
+            : 'Aún no hay un respaldo en D1.';
+    } catch (error) {
+        output.textContent = error.message;
+    }
+}
+document.addEventListener('click', event => {
+    if (event.target.id === 'save-maturity') cloudMaturity('POST');
+    if (event.target.id === 'read-maturity') cloudMaturity('GET');
 });

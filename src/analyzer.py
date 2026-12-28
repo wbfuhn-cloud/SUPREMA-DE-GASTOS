@@ -14,8 +14,11 @@ class AnalysisService:
         Inicializa el servicio de análisis con Google Gemini.
         """
         try:
-            # Configurar el cliente con la nueva API
-            self.client = genai.Client(api_key=api_key)
+            # Configurar el cliente con timeout explícito para evitar bloqueos de red
+            self.client = genai.Client(
+                api_key=api_key,
+                http_options=types.HttpOptions(timeout=30_000),
+            )
             # Usar Gemini 2.5 para evitar problemas de cuota
             self.model_name = 'gemini-2.5-flash'
             logger.info(f"[OK] AnalysisService inicializado con modelo: {self.model_name}")
@@ -43,6 +46,7 @@ class AnalysisService:
         """
         logger.info(f"[PHOTO] Iniciando analisis de imagen: {image_path}")
         
+        uploaded_file = None
         try:
             # Validar existencia del archivo
             if not os.path.exists(image_path):
@@ -79,27 +83,14 @@ class AnalysisService:
             logger.info("[AI] Enviando solicitud de procesamiento a Gemini...")
             response = self.client.models.generate_content(
                 model=self.model_name,
-                contents=[prompt, uploaded_file]
+                contents=[prompt, uploaded_file],
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
             
             logger.info("[OK] Respuesta recibida de Gemini")
-            logger.debug(f"Respuesta cruda: {response.text[:200]}...")
-            
             content = self._clean_gemini_response(response.text)
-            
-            logger.info("[PARSE] Interpretando JSON...")
-            logger.debug(f"JSON limpio: {content}")
-            
             data = json.loads(content)
-            
-                
             logger.info(f"[OK] Datos extraidos correctamente: {data}")
-            
-            # Limpieza de recursos en la nube
-            logger.info("[CLEAN] Eliminando archivo temporal de los servidores de Gemini...")
-            self.client.files.delete(name=uploaded_file.name)
-            logger.info("[OK] Archivo temporal eliminado")
-            
             return data
 
         except json.JSONDecodeError as e:
@@ -111,6 +102,12 @@ class AnalysisService:
             logger.error(f"[FAIL] Error general durante el analisis: {e}", exc_info=True)
             logger.error(f"Tipo de error: {type(e).__name__}")
             return None
+        finally:
+            if uploaded_file is not None:
+                try:
+                    self.client.files.delete(name=uploaded_file.name)
+                except Exception:
+                    pass
 
     def analyze_audio(self, audio_path):
         """
@@ -124,6 +121,7 @@ class AnalysisService:
         """
         logger.info(f"[VOICE] Iniciando analisis de audio: {audio_path}")
         
+        uploaded_file = None
         try:
             if not os.path.exists(audio_path):
                 logger.error(f"[FAIL] El archivo de audio no existe: {audio_path}")
@@ -155,24 +153,24 @@ class AnalysisService:
             logger.info("[AI] Enviando audio a Gemini...")
             response = self.client.models.generate_content(
                 model=self.model_name,
-                contents=[prompt, uploaded_file]
+                contents=[prompt, uploaded_file],
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
             
             logger.info("[OK] Respuesta recibida de Gemini (Audio)")
             content = self._clean_gemini_response(response.text)
-            
-            logger.info(f"Contenido extraído: {content}")
             data = json.loads(content)
-            
-                
-            # Limpieza
-            self.client.files.delete(name=uploaded_file.name)
-            
             return data
 
         except Exception as e:
             logger.error(f"[FAIL] Error analizando audio: {e}", exc_info=True)
             return None
+        finally:
+            if uploaded_file is not None:
+                try:
+                    self.client.files.delete(name=uploaded_file.name)
+                except Exception:
+                    pass
 
     def analyze_email_body(self, body_text):
         """
@@ -205,7 +203,8 @@ class AnalysisService:
             
             response = self.client.models.generate_content(
                 model=self.model_name,
-                contents=prompt
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
             
             content = self._clean_gemini_response(response.text)
@@ -252,7 +251,8 @@ class AnalysisService:
             
             response = self.client.models.generate_content(
                 model=self.model_name,
-                contents=prompt
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
             
             return response.text.strip()
@@ -289,7 +289,8 @@ class AnalysisService:
             
             response = self.client.models.generate_content(
                 model=self.model_name,
-                contents=prompt
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
             )
             
             result = response.text.strip()

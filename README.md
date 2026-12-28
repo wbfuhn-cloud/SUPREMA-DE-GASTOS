@@ -48,3 +48,9 @@ Consulta [la guía del CLI](docs/DIAGNOSTICO_LLM.md). Las señales heurísticas 
 resultados de backtest son investigación; no acreditan rentabilidad futura ni
 sustituyen la validación prospectiva. La simulación todavía tiene controles por
 completar. La disponibilidad de datos depende de los proveedores externos.
+
+## Arranque de Bolsa en Windows
+
+Abre el iniciar.cmd que está fuera de aplicacion. Crea el acceso Bolsa en el escritorio con su icono. Para preparar otra PC usa iniciar.cmd --instalar y configura aplicacion/.env.
+
+En Bolsa → Validación del sistema puedes guardar y consultar el avance en Cloudflare D1. Cada escaneo completado también respalda el porcentaje.

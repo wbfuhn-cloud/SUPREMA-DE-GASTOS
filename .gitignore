@@ -72,3 +72,4 @@ logs/
 database/historical_research.json
 
 .venv.incompleto*/
+*.lnk

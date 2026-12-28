@@ -22,10 +22,11 @@ root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if root_dir not in sys.path:
     sys.path.insert(0, root_dir)
 
-from src.database import DatabaseManager, DatabaseUnavailable
+from src.database import DatabaseManager, DatabaseUnavailable, CloudflareDatabaseManager
 from src.dashboard import DashboardGenerator
 from src.transactions_view import TransactionsViewGenerator
 from src.details_view import DetailsViewGenerator
+from src.deposits_view import build_deposit_report, summarize_deposits
 from src.excel_export import ExcelExporter
 
 logging.basicConfig(level=logging.INFO)
@@ -54,6 +55,7 @@ paper_ledger = paper_protocol = phase9_approval_fn = None
 signal_explanation_fn = adaptive_ai_status_fn = filter_history_fn = None
 adaptive_experiment = None
 verify_secondary_rows = None
+select_daily_gems_fn = None
 _visor_loaded = False
 _visor_lock = threading.Lock()
 
@@ -65,7 +67,7 @@ def _ensure_visor_loaded():
     global calculate_position_size, analyze_portfolio, get_learner, get_ml_predictor, config_mgr, portfolio_sync
     global paper_ledger, paper_protocol, phase9_approval_fn
     global signal_explanation_fn, adaptive_ai_status_fn, filter_history_fn
-    global adaptive_experiment, verify_secondary_rows
+    global adaptive_experiment, verify_secondary_rows, select_daily_gems_fn
     if _visor_loaded:
         return
     with _visor_lock:
@@ -115,6 +117,7 @@ def _ensure_visor_loaded():
                 os.path.join(root_dir, 'database', 'adaptive_experiment.db')
             )
             verify_secondary_rows = verify_top_rows
+            select_daily_gems_fn = select_daily_gems
             if db_manager.__class__.__name__ == 'CloudflareDatabaseManager':
                 cloud_ok, cloud_backup = db_manager.get_setting_status('bolsa_adaptive_experiment_backup_v1')
                 if cloud_ok and cloud_backup:
@@ -137,7 +140,7 @@ operations_metrics = OperationalMetrics()
 api_rate_limiter = RateLimiter(limit=int(os.getenv('BOLSA_RATE_LIMIT', '120')), window_seconds=60)
 operations_kill_switch = KillSwitch(Path(root_dir) / 'database' / 'kill_switch.json')
 application_errors = ErrorRegistry(max_items=200)
-WRITE_PATHS = ('/api/portfolio', '/api/learner/feedback', '/api/ml/retrain',
+WRITE_PATHS = ('/api/bolsa/maturity/cloud', '/api/portfolio', '/api/learner/feedback', '/api/ml/retrain',
                '/api/bolsa/operations/kill-switch')
 
 
@@ -512,6 +515,14 @@ def _run_scan_worker(use_cache: bool = True, max_workers: int = 15, source: str 
             except Exception as exc:
                 logger.error("No se pudo ejecutar el experimento adaptativo: %s", exc, exc_info=True)
             
+            if isinstance(db_manager, CloudflareDatabaseManager):
+                try:
+                    saved, _ = _save_maturity()
+                    if not saved:
+                        logger.warning('D1 no confirmó el respaldo del porcentaje.')
+                except Exception:
+                    logger.exception('Error al respaldar el porcentaje en D1.')
+
             # Enviar notificación a Telegram
             try:
                 import os, requests
@@ -520,8 +531,8 @@ def _run_scan_worker(use_cache: bool = True, max_workers: int = 15, source: str 
                 summary_msg = get_portfolio_summary(synced_portfolio)
                 
                 results = SCAN_STATE['results']
-                if results:
-                    top_3 = select_daily_gems(results, limit=3)
+                if results and select_daily_gems_fn:
+                    top_3 = select_daily_gems_fn(results, limit=3)
                     gemas = ["\n💎 *GEMAS DEL DÍA (Observación, no compra automática)*", "━━━━━━━━━━━━━━━━━━━━"]
                     for t in top_3:
                         nota = t.get('Nota', '')
@@ -958,6 +969,36 @@ def details_view():
         return _html_response(_error_page(sanitize_public_error(e))), 500
 
 
+@app.route('/deposits')
+def deposits_page():
+    try:
+        today_str = datetime.now().strftime('%Y-%m-%d')
+        deposits = db_manager.get_deposits(limit=200)
+        expenses = db_manager.get_all_expenses()
+        summary_list = summarize_deposits(deposits, expenses, today_str=today_str)
+        payment_methods = sorted(set(
+            ['TARJETA', 'TRANSFERENCIA', 'EFECTIVO'] + [
+                str(e.get('payment_method') or '').strip().upper()
+                for e in expenses if e.get('payment_method')
+            ]
+        ))
+        html = render_template(
+            'deposits.html',
+            deposits=summary_list,
+            deposits_json=json.dumps(summary_list, ensure_ascii=False),
+            payment_methods=payment_methods,
+            today_str=today_str,
+            current_time=datetime.now().strftime('%d %b %H:%M'),
+        )
+        return _html_response(html)
+    except DatabaseUnavailable as e:
+        logger.error('Depósitos sin acceso a datos: %s', e)
+        return _html_response(_empty_page('Sin conexión a la base de datos', escape(str(e)))), 503
+    except Exception as e:
+        logger.error(f"Error generando vista de depósitos: {e}", exc_info=True)
+        return _html_response(_error_page(sanitize_public_error(e))), 500
+
+
 # ─── API: gastos ─────────────────────────────────────────────────────────────
 @app.route('/api/add-expense', methods=['POST'])
 def add_expense():
@@ -1009,6 +1050,78 @@ def get_categories():
         cats = db_manager.get_categories()
         return jsonify({'success': True, 'categories': cats})
     except Exception as e:
+        return jsonify({'success': False, 'message': sanitize_public_error(e)}), 500
+
+
+# ─── API: depósitos e informes de rendición ──────────────────────────────────
+@app.route('/api/deposits', methods=['GET'])
+def api_list_deposits():
+    try:
+        today_str = request.args.get('cutoff') or datetime.now().strftime('%Y-%m-%d')
+        deposits = db_manager.get_deposits(limit=200)
+        expenses = db_manager.get_all_expenses()
+        summary_list = summarize_deposits(deposits, expenses, today_str=today_str)
+        return jsonify({'success': True, 'deposits': summary_list, 'count': len(summary_list)})
+    except Exception as e:
+        return jsonify({'success': False, 'message': sanitize_public_error(e)}), 500
+
+
+@app.route('/api/deposits', methods=['POST'])
+def api_add_deposit():
+    data = request.get_json(force=True) or {}
+    if not data:
+        return jsonify({'success': False, 'message': 'Payload vacío'}), 400
+    success, message = db_manager.add_deposit(data)
+    if success:
+        _invalidate_views()
+    return jsonify({'success': success, 'message': message}), (201 if success else 400)
+
+
+@app.route('/api/deposits/<int:deposit_id>', methods=['PUT', 'POST'])
+@app.route('/api/deposits/<int:deposit_id>/update', methods=['POST'])
+def api_update_deposit(deposit_id: int):
+    data = request.get_json(force=True) or {}
+    success, message = db_manager.update_deposit(deposit_id, data)
+    if success:
+        _invalidate_views()
+    return jsonify({'success': success, 'message': message}), (200 if success else 400)
+
+
+@app.route('/api/deposits/<int:deposit_id>', methods=['DELETE'])
+@app.route('/api/deposits/<int:deposit_id>/delete', methods=['POST'])
+def api_delete_deposit(deposit_id: int):
+    success, message = db_manager.delete_deposit(deposit_id)
+    if success:
+        _invalidate_views()
+    return jsonify({'success': success, 'message': message}), (200 if success else 400)
+
+
+@app.route('/api/deposits/<int:deposit_id>/report', methods=['GET'])
+def api_deposit_report(deposit_id: int):
+    try:
+        deposit = db_manager.get_deposit(deposit_id)
+        if not deposit:
+            return jsonify({'success': False, 'message': 'Depósito no encontrado'}), 404
+        cutoff = str(request.args.get('cutoff') or datetime.now().strftime('%Y-%m-%d'))[:10]
+        payment_method = request.args.get('payment_method') or ''
+        include_debt_loan = str(request.args.get('include_debt_loan', '0')).lower() in ('1', 'true', 'yes', 'si')
+        start_date = str(deposit.get('date') or cutoff)[:10]
+        if cutoff >= start_date:
+            expenses = db_manager.get_expenses_in_range(
+                start_date, cutoff, payment_method=payment_method or None, include_debt_loan=include_debt_loan
+            )
+        else:
+            expenses = []
+        report = build_deposit_report(
+            deposit,
+            expenses,
+            cutoff_date=cutoff,
+            payment_method=payment_method or None,
+            include_debt_loan=include_debt_loan,
+        )
+        return jsonify({'success': True, 'report': report})
+    except Exception as e:
+        logger.error(f"Error generando informe de depósito {deposit_id}: {e}", exc_info=True)
         return jsonify({'success': False, 'message': sanitize_public_error(e)}), 500
 
 
@@ -1319,18 +1432,72 @@ def bolsa_maturity_status():
     _refresh_external_scan_results()
     if not paper_ledger or not phase9_approval_fn:
         return jsonify({'status': 'error', 'message': 'Estado de madurez no disponible'}), 503
-    metrics = paper_ledger.metrics()
-    paper_gate = phase9_approval_fn(
-        metrics, availability=None, live_backtest_deviation=None,
-        net_expected_value=None, drawdown_within_limit=None,
-    )
-    maturity = build_maturity_status(
-        paper_metrics=metrics,
-        paper_gate=paper_gate,
-        release_gate=current_project_gate(),
-        scan_results=_current_scan_view(),
-    )
-    return jsonify({'status': 'ok', 'maturity': maturity})
+    return jsonify({'status': 'ok', 'maturity': _maturity_snapshot()})
+
+
+_maturity_cache_lock = threading.Lock()
+_maturity_cache: dict = {'ts': 0.0, 'scan_utc': None, 'data': None}
+
+
+def _maturity_snapshot():
+    now_mono = _time.monotonic()
+    scan_utc = SCAN_STATE.get('generated_at_utc')
+    with _maturity_cache_lock:
+        if (_maturity_cache['data'] is not None
+                and _maturity_cache['scan_utc'] == scan_utc
+                and (now_mono - _maturity_cache['ts']) < 60.0):
+            return _maturity_cache['data']
+        metrics = paper_ledger.metrics()
+        paper_gate = phase9_approval_fn(
+            metrics, availability=None, live_backtest_deviation=None,
+            net_expected_value=None, drawdown_within_limit=None,
+        )
+        snapshot = build_maturity_status(
+            paper_metrics=metrics,
+            paper_gate=paper_gate,
+            release_gate=current_project_gate(),
+            scan_results=_current_scan_view(),
+        )
+        _maturity_cache['data'] = snapshot
+        _maturity_cache['scan_utc'] = scan_utc
+        _maturity_cache['ts'] = _time.monotonic()
+        return snapshot
+
+
+MATURITY_KEY = 'bolsa_maturity_snapshot_v1'
+
+
+def _save_maturity():
+    maturity = _maturity_snapshot()
+    record = {
+        'score': maturity['solidity']['score'],
+        'phase': maturity['current_phase']['number'],
+        'scan_utc': SCAN_STATE.get('generated_at_utc'),
+        'saved_at': datetime.now(timezone.utc).isoformat(),
+    }
+    ok, _ = db_manager.set_setting(MATURITY_KEY, json.dumps(record))
+    return ok, record
+
+
+@app.route('/api/bolsa/maturity/cloud', methods=['GET', 'POST'])
+def maturity_cloud():
+    if not isinstance(db_manager, CloudflareDatabaseManager):
+        return jsonify(message='Cloudflare D1 sin configurar.'), 503
+    try:
+        if request.method == 'POST':
+            _refresh_external_scan_results()
+            if not paper_ledger or not phase9_approval_fn or not SCAN_STATE.get('results'):
+                return jsonify(message='Ejecuta un escaneo para calcular el avance.'), 409
+            ok, record = _save_maturity()
+        else:
+            ok, raw = db_manager.get_setting_status(MATURITY_KEY)
+            record = json.loads(raw) if ok and raw else None
+    except (DatabaseUnavailable, ValueError):
+        return jsonify(message='No se pudo consultar el respaldo en D1.'), 503
+    if not ok:
+        return jsonify(message='D1 no confirmó la operación.'), 503
+    return jsonify(snapshot=record)
+
 
 
 @app.route('/api/bolsa/operations/kill-switch', methods=['POST'])

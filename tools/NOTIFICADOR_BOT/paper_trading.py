@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -48,7 +50,23 @@ class ExecutionObservation:
 class PaperTradingLedger:
     def __init__(self, path: str | Path):
         self.path = str(path)
+        self._metrics_lock = threading.RLock()
+        self._metrics_cache: dict[str, Any] | None = None
+        self._metrics_cache_sig: tuple[int, int] | None = None
+        self._first_emitted_at: datetime | None = None
         self._initialize()
+
+    def _file_sig(self) -> tuple[int, int] | None:
+        try:
+            st = os.stat(self.path)
+            return (st.st_size, st.st_mtime_ns)
+        except OSError:
+            return None
+
+    def _invalidate_metrics_cache(self) -> None:
+        with self._metrics_lock:
+            self._metrics_cache = None
+            self._metrics_cache_sig = None
 
     @contextmanager
     def _connect(self):
@@ -128,6 +146,7 @@ class PaperTradingLedger:
                      signal.get("candidate_signal"), signal["model_version"],
                      signal["rules_version"], protocol_hash, payload),
                 )
+            self._invalidate_metrics_cache()
             return True
         except sqlite3.IntegrityError:
             return False
@@ -150,6 +169,7 @@ class PaperTradingLedger:
                  observation.executable_price, observation.observed_spread_bps,
                  observation.latency_ms, observation.slippage_bps, deviation),
             )
+        self._invalidate_metrics_cache()
         return {**asdict(observation), "entry_deviation_bps": deviation}
 
     def open_incident(self, severity: str, category: str, description: str) -> int:
@@ -158,11 +178,13 @@ class PaperTradingLedger:
                 "INSERT INTO paper_incidents(opened_at_utc,severity,category,description) VALUES(?,?,?,?)",
                 (_utc_now(), severity, category, description),
             )
+            self._invalidate_metrics_cache()
             return int(cursor.lastrowid)
 
     def close_incident(self, incident_id: int) -> None:
         with self._connect() as db:
             db.execute("UPDATE paper_incidents SET closed_at_utc=? WHERE incident_id=?", (_utc_now(), incident_id))
+        self._invalidate_metrics_cache()
 
     def record_kill_switch_drill(self, trigger: str, success: bool, details: str) -> None:
         with self._connect() as db:
@@ -170,63 +192,94 @@ class PaperTradingLedger:
                 "INSERT INTO kill_switch_drills(run_at_utc,trigger_name,success,details) VALUES(?,?,?,?)",
                 (_utc_now(), trigger, int(success), details),
             )
+        self._invalidate_metrics_cache()
 
     def metrics(self, now_utc: str | None = None) -> dict[str, Any]:
         now = datetime.fromisoformat((now_utc or _utc_now()).replace("Z", "+00:00"))
-        with self._connect() as db:
-            rows = db.execute("SELECT * FROM paper_signals ORDER BY emitted_at_utc").fetchall()
-            executions = db.execute("SELECT * FROM paper_executions").fetchall()
-            critical_open = db.execute(
-                "SELECT COUNT(*) FROM paper_incidents WHERE severity='critical' AND closed_at_utc IS NULL"
-            ).fetchone()[0]
-            drills = db.execute("SELECT success FROM kill_switch_drills").fetchall()
-        from prediction_ledger import NyseCalendar
-        calendar = NyseCalendar()
-        # Registros antiguos guardaban 'regular'. Recuperar su fecha desde la
-        # emisión sin alterar el historial inmutable ni inventar observaciones.
-        session_dates = {datetime.fromisoformat(row['emitted_at_utc'].replace('Z', '+00:00'))
-                         .astimezone(ZoneInfo('America/New_York')).date() for row in rows}
-        sessions = sum(calendar.is_session(day) for day in session_dates)
-        stale = 0
-        eligible = []
-        duplicate_count = 0  # la PK hace imposible persistir duplicados
-        for row in rows:
-            payload = json.loads(row['payload_json'])
-            quote = payload.get('quote')
-            is_stale = True
-            timestamp = row["data_timestamp_utc"]
-            if quote:
-                from market_data import ensure_quote_contract
-                emitted = datetime.fromisoformat(row['emitted_at_utc'].replace('Z', '+00:00'))
-                is_stale = ensure_quote_contract({'Quote': quote}, received_at=emitted)['is_stale']
-            elif timestamp:
-                observed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-                is_stale = (datetime.fromisoformat(row["emitted_at_utc"].replace("Z", "+00:00")) - observed).total_seconds() > 900
-            stale += int(is_stale)
-            if (not is_stale and row['data_quality'] >= .9
-                    and payload.get('signal_eligible', True) is True
-                    and row['signal'] in {'COMPRAR', 'SALIR', 'REDUCIR', 'MANTENER/ESPERAR', 'ESPERAR', 'MANTENER'}):
-                eligible.append(row)
-        executable = sum(row["signal"] in {"COMPRAR", "SALIR", "REDUCIR"} for row in eligible)
-        latencies = [row["latency_ms"] for row in executions]
-        deviations = [abs(row["entry_deviation_bps"]) for row in executions if row["entry_deviation_bps"] is not None]
-        first = datetime.fromisoformat(rows[0]["emitted_at_utc"].replace("Z", "+00:00")) if rows else now
-        observed_seconds = max(0.0, (now - first).total_seconds())
-        return {
-            "market_sessions": sessions,
-            "observed_signals": len(rows),
-            "eligible_signals": len(eligible),
-            "positive_executable_signals": executable,
-            "execution_observations": len(executions),
-            "duplicate_signals": duplicate_count,
-            "stale_data_used": stale,
-            "open_critical_incidents": critical_open,
-            "kill_switch_drills": len(drills),
-            "kill_switch_success_rate": (sum(row["success"] for row in drills) / len(drills)) if drills else None,
-            "average_latency_ms": sum(latencies) / len(latencies) if latencies else None,
-            "average_entry_deviation_bps": sum(deviations) / len(deviations) if deviations else None,
-            "observation_hours": observed_seconds / 3600.0,
-        }
+        with self._metrics_lock:
+            sig = self._file_sig()
+            if self._metrics_cache is not None and sig is not None and sig == self._metrics_cache_sig:
+                cached = dict(self._metrics_cache)
+                if self._first_emitted_at is not None:
+                    cached["observation_hours"] = max(0.0, (now - self._first_emitted_at).total_seconds()) / 3600.0
+                return cached
+
+            from market_data import ensure_quote_contract
+            from prediction_ledger import NyseCalendar
+            calendar = NyseCalendar()
+
+            session_dates = set()
+            observed_signals = 0
+            eligible_signals = 0
+            executable = 0
+            stale = 0
+            first_dt: datetime | None = None
+            duplicate_count = 0  # la PK hace imposible persistir duplicados
+
+            with self._connect() as db:
+                executions = db.execute("SELECT latency_ms, entry_deviation_bps FROM paper_executions").fetchall()
+                critical_open = db.execute(
+                    "SELECT COUNT(*) FROM paper_incidents WHERE severity='critical' AND closed_at_utc IS NULL"
+                ).fetchone()[0]
+                drills = db.execute("SELECT success FROM kill_switch_drills").fetchall()
+
+                cursor = db.execute(
+                    "SELECT emitted_at_utc, data_timestamp_utc, data_quality, signal, payload_json "
+                    "FROM paper_signals ORDER BY emitted_at_utc"
+                )
+                while True:
+                    batch = cursor.fetchmany(2000)
+                    if not batch:
+                        break
+                    for row in batch:
+                        observed_signals += 1
+                        emitted_str = row["emitted_at_utc"]
+                        emitted = datetime.fromisoformat(emitted_str.replace("Z", "+00:00"))
+                        if first_dt is None:
+                            first_dt = emitted
+                        session_dates.add(emitted.astimezone(ZoneInfo("America/New_York")).date())
+
+                        payload = json.loads(row["payload_json"])
+                        quote = payload.get("quote")
+                        is_stale = True
+                        timestamp = row["data_timestamp_utc"]
+                        if quote:
+                            is_stale = ensure_quote_contract({"Quote": quote}, received_at=emitted)["is_stale"]
+                        elif timestamp:
+                            observed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                            is_stale = (emitted - observed).total_seconds() > 900
+                        stale += int(is_stale)
+                        sig_name = row["signal"]
+                        if (not is_stale and row["data_quality"] >= .9
+                                and payload.get("signal_eligible", True) is True
+                                and sig_name in {"COMPRAR", "SALIR", "REDUCIR", "MANTENER/ESPERAR", "ESPERAR", "MANTENER"}):
+                            eligible_signals += 1
+                            if sig_name in {"COMPRAR", "SALIR", "REDUCIR"}:
+                                executable += 1
+
+            sessions = sum(calendar.is_session(day) for day in session_dates)
+            latencies = [row["latency_ms"] for row in executions]
+            deviations = [abs(row["entry_deviation_bps"]) for row in executions if row["entry_deviation_bps"] is not None]
+            self._first_emitted_at = first_dt
+            observed_seconds = max(0.0, (now - (first_dt or now)).total_seconds())
+            result = {
+                "market_sessions": sessions,
+                "observed_signals": observed_signals,
+                "eligible_signals": eligible_signals,
+                "positive_executable_signals": executable,
+                "execution_observations": len(executions),
+                "duplicate_signals": duplicate_count,
+                "stale_data_used": stale,
+                "open_critical_incidents": critical_open,
+                "kill_switch_drills": len(drills),
+                "kill_switch_success_rate": (sum(row["success"] for row in drills) / len(drills)) if drills else None,
+                "average_latency_ms": sum(latencies) / len(latencies) if latencies else None,
+                "average_entry_deviation_bps": sum(deviations) / len(deviations) if deviations else None,
+                "observation_hours": observed_seconds / 3600.0,
+            }
+            self._metrics_cache = dict(result)
+            self._metrics_cache_sig = self._file_sig()
+            return result
 
 
 def phase9_approval(metrics: dict[str, Any], *, availability: float | None,
