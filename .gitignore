@@ -1,5 +1,7 @@
 # ── Credenciales y secretos ────────────────────────────
 .env
+env
+DATA 2025/
 .token_cache.json
 data/.token_cache.json
 chat_id.txt

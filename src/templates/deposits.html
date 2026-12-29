@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Depósitos e Informes | Gastos Raccoon</title>
     <script id="deposits-initial-data" type="application/json">{{ deposits_json | safe }}</script>
+    <script id="reconciliation-initial-data" type="application/json">{{ reconciliation_json | safe }}</script>
     <script>
         (function(){
             var t = localStorage.getItem('theme') || 'dark';
@@ -181,6 +182,64 @@
                     </div>
                 </div>
 
+                <!-- Cuadre por Método: Efectivo vs Tarjeta -->
+                <div id="reconciliation-panel" class="no-print glass-card rounded-3xl p-5">
+                    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+                        <div>
+                            <h2 class="text-xs font-bold uppercase tracking-widest text-slate-400">Cuadre por Método · ¿Cuánto sobra de cada uno?</h2>
+                            <p id="rec-period-label" class="text-[11px] text-slate-400 mt-0.5">Desde el primer depósito hasta la fecha de corte</p>
+                        </div>
+                        <span class="text-[11px] font-semibold text-slate-400">Puedes cambiar cada gasto a Efectivo / Tarjeta abajo o en Transacciones</span>
+                    </div>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <!-- Efectivo -->
+                        <div class="rounded-2xl p-4 bg-amber-500/5 border border-amber-500/30">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-xs font-extrabold uppercase tracking-wider text-amber-400">Efectivo</span>
+                                <span id="rec-ef-counts" class="text-[10px] font-semibold text-slate-400">0 dep · 0 gastos</span>
+                            </div>
+                            <div class="flex items-baseline justify-between gap-2">
+                                <span class="text-[11px] font-semibold text-slate-400" id="rec-ef-rem-label">Sobra en efectivo</span>
+                                <span id="rec-ef-rem" class="text-xl font-heading font-extrabold text-emerald-500">$0.00</span>
+                            </div>
+                            <div class="mt-2 pt-2 border-t border-amber-500/20 flex justify-between text-[11px]">
+                                <span class="text-slate-400">Entró: <strong id="rec-ef-dep" class="text-slate-200">$0.00</strong></span>
+                                <span class="text-slate-400">Gastó: <strong id="rec-ef-spent" class="text-rose-400">$0.00</strong></span>
+                            </div>
+                        </div>
+                        <!-- Tarjeta -->
+                        <div class="rounded-2xl p-4 bg-blue-500/5 border border-blue-500/30">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-xs font-extrabold uppercase tracking-wider text-blue-400">Tarjeta</span>
+                                <span id="rec-dig-counts" class="text-[10px] font-semibold text-slate-400">0 dep · 0 gastos</span>
+                            </div>
+                            <div class="flex items-baseline justify-between gap-2">
+                                <span class="text-[11px] font-semibold text-slate-400" id="rec-dig-rem-label">Sobra en tarjeta</span>
+                                <span id="rec-dig-rem" class="text-xl font-heading font-extrabold text-emerald-500">$0.00</span>
+                            </div>
+                            <div class="mt-2 pt-2 border-t border-blue-500/20 flex justify-between text-[11px]">
+                                <span class="text-slate-400">Entró: <strong id="rec-dig-dep" class="text-slate-200">$0.00</strong></span>
+                                <span class="text-slate-400">Gastó: <strong id="rec-dig-spent" class="text-rose-400">$0.00</strong></span>
+                            </div>
+                        </div>
+                        <!-- Total General -->
+                        <div class="rounded-2xl p-4 bg-slate-100/60 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/60">
+                            <div class="flex items-center justify-between mb-2">
+                                <span class="text-xs font-extrabold uppercase tracking-wider text-slate-300">Total General</span>
+                                <span id="rec-tot-counts" class="text-[10px] font-semibold text-slate-400">0 dep · 0 gastos</span>
+                            </div>
+                            <div class="flex items-baseline justify-between gap-2">
+                                <span class="text-[11px] font-semibold text-slate-400" id="rec-tot-rem-label">Sobra total</span>
+                                <span id="rec-tot-rem" class="text-xl font-heading font-extrabold text-emerald-500">$0.00</span>
+                            </div>
+                            <div class="mt-2 pt-2 border-t border-slate-700/40 flex justify-between text-[11px]">
+                                <span class="text-slate-400">Entró: <strong id="rec-tot-dep" class="text-slate-200">$0.00</strong></span>
+                                <span class="text-slate-400">Gastó: <strong id="rec-tot-spent" class="text-rose-400">$0.00</strong></span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Grid principal: Lista de depósitos + Informe -->
                 <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
 
@@ -215,7 +274,7 @@
                                 </div>
                                 <div>
                                     <label class="block text-[11px] font-bold text-slate-400 uppercase mb-1">Fecha de corte</label>
-                                    <input type="date" id="report-cutoff-date" value="{{ today_str }}" onchange="loadDepositReport()" class="form-input text-xs w-full">
+                                    <input type="date" id="report-cutoff-date" value="{{ today_str }}" onchange="refreshReconciliationOnly(); loadDepositReport()" class="form-input text-xs w-full">
                                 </div>
                                 <div>
                                     <label class="block text-[11px] font-bold text-slate-400 uppercase mb-1">Método de pago</label>
@@ -227,7 +286,7 @@
                                     </select>
                                 </div>
                                 <div class="flex items-center gap-2 pb-2">
-                                    <input type="checkbox" id="report-include-debt" onchange="loadDepositReport()" class="rounded border-slate-600 text-primary focus:ring-primary">
+                                    <input type="checkbox" id="report-include-debt" onchange="refreshReconciliationOnly(); loadDepositReport()" class="rounded border-slate-600 text-primary focus:ring-primary">
                                     <label for="report-include-debt" class="text-xs text-slate-300 cursor-pointer select-none">Incluir Deudas / Préstamos</label>
                                 </div>
                             </div>
@@ -280,6 +339,7 @@
                                         <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Gastado al corte</p>
                                         <p id="kpi-spent" class="text-xl md:text-2xl font-heading font-extrabold text-rose-500 mt-1">$0.00</p>
                                         <p id="kpi-count" class="text-[10px] text-slate-400 mt-0.5">0 movimientos</p>
+                                        <p id="kpi-method-split" class="text-[10px] text-slate-400 mt-0.5">Efectivo: $0.00 · Tarjeta: $0.00</p>
                                     </div>
                                     <div class="print-box rounded-2xl p-4 bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/50">
                                         <p id="kpi-remaining-label" class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Saldo Restante</p>
@@ -404,7 +464,6 @@
             <div>
                 <label class="block text-[11px] font-bold text-slate-400 uppercase mb-1">Cuenta / Método de pago</label>
                 <select id="dep-method" class="form-input text-xs w-full">
-                    <option value="TRANSFERENCIA">TRANSFERENCIA</option>
                     <option value="TARJETA">TARJETA</option>
                     <option value="EFECTIVO">EFECTIVO</option>
                 </select>
@@ -422,9 +481,52 @@
     </div>
 </div>
 
+<div id="dep-toast" class="fixed bottom-5 right-5 z-50 hidden bg-emerald-600 text-white px-5 py-2.5 rounded-2xl shadow-lg text-xs font-bold"></div>
+
 <script>
 let DEPOSITS = JSON.parse(document.getElementById('deposits-initial-data').textContent || '[]');
+let RECONCILIATION = JSON.parse(document.getElementById('reconciliation-initial-data').textContent || 'null');
 let SELECTED_DEPOSIT_ID = null;
+
+function showDepToast(msg, isError = false) {
+    const t = document.getElementById('dep-toast');
+    if (!t) return;
+    t.textContent = msg;
+    t.className = `fixed bottom-5 right-5 z-50 px-5 py-2.5 rounded-2xl shadow-lg text-xs font-bold text-white ${isError ? 'bg-rose-600' : 'bg-emerald-600'}`;
+    setTimeout(() => t.classList.add('hidden'), 2200);
+}
+
+function renderReconciliation() {
+    if (!RECONCILIATION) return;
+    const rec = RECONCILIATION;
+    const periodEl = document.getElementById('rec-period-label');
+    if (periodEl) {
+        if (rec.start_date) {
+            periodEl.textContent = `Periodo: ${rec.start_label} al ${rec.cutoff_label}` + (rec.include_debt_loan ? ' (incluye Deudas/Préstamos)' : ' (solo gastos normales)');
+        } else {
+            periodEl.textContent = 'Registra al menos un depósito para calcular el cuadre por método.';
+        }
+    }
+    const applyCard = (prefix, b, remOkLabel, remNegLabel) => {
+        if (!b) return;
+        const depEl = document.getElementById(`${prefix}-dep`);
+        const spEl = document.getElementById(`${prefix}-spent`);
+        const remEl = document.getElementById(`${prefix}-rem`);
+        const remLbl = document.getElementById(`${prefix}-rem-label`);
+        const cntEl = document.getElementById(`${prefix}-counts`);
+        if (depEl) depEl.textContent = fmtMoney(b.deposited);
+        if (spEl) spEl.textContent = fmtMoney(b.spent);
+        if (remEl) {
+            remEl.textContent = fmtMoney(b.remaining);
+            remEl.className = `text-xl font-heading font-extrabold ${b.is_overdraft ? 'text-rose-500' : 'text-emerald-500'}`;
+        }
+        if (remLbl) remLbl.textContent = b.is_overdraft ? remNegLabel : remOkLabel;
+        if (cntEl) cntEl.textContent = `${b.deposit_count} dep · ${b.expense_count} gastos`;
+    };
+    applyCard('rec-ef', rec.efectivo, 'Sobra en efectivo', 'Falta en efectivo');
+    applyCard('rec-dig', rec.digital, 'Sobra en tarjeta', 'Falta en tarjeta');
+    applyCard('rec-tot', rec.total, 'Sobra total', 'Sobregiro total');
+}
 
 function fmtMoney(n) {
     const val = Number(n || 0);
@@ -502,10 +604,20 @@ function onSelectDepositChange() {
 }
 
 async function refreshDeposits(keepSelectedId = null) {
-    const resp = await fetch('/api/deposits');
+    const cutoffEl = document.getElementById('report-cutoff-date');
+    const debtEl = document.getElementById('report-include-debt');
+    const qs = new URLSearchParams({
+        cutoff: cutoffEl ? cutoffEl.value : '',
+        include_debt_loan: (debtEl && debtEl.checked) ? '1' : '0',
+    });
+    const resp = await fetch(`/api/deposits?${qs.toString()}`);
     const data = await resp.json();
     if (data.success) {
         DEPOSITS = data.deposits || [];
+        if (data.reconciliation) {
+            RECONCILIATION = data.reconciliation;
+            renderReconciliation();
+        }
         if (keepSelectedId && DEPOSITS.some(d => Number(d.id) === Number(keepSelectedId))) {
             SELECTED_DEPOSIT_ID = Number(keepSelectedId);
         } else if (DEPOSITS.length && !DEPOSITS.some(d => Number(d.id) === Number(SELECTED_DEPOSIT_ID))) {
@@ -515,6 +627,51 @@ async function refreshDeposits(keepSelectedId = null) {
         }
         renderDepositsList();
         await loadDepositReport();
+    }
+}
+
+async function refreshReconciliationOnly() {
+    const cutoffEl = document.getElementById('report-cutoff-date');
+    const debtEl = document.getElementById('report-include-debt');
+    const qs = new URLSearchParams({
+        cutoff: cutoffEl ? cutoffEl.value : '',
+        include_debt_loan: (debtEl && debtEl.checked) ? '1' : '0',
+    });
+    const resp = await fetch(`/api/deposits?${qs.toString()}`);
+    const data = await resp.json();
+    if (data.success) {
+        DEPOSITS = data.deposits || [];
+        if (data.reconciliation) {
+            RECONCILIATION = data.reconciliation;
+            renderReconciliation();
+        }
+        renderDepositsList();
+    }
+}
+
+async function updateExpenseMethodInline(sel, expenseId) {
+    const newMethod = String(sel.value || 'TARJETA').toUpperCase();
+    const prevMethod = String(sel.dataset.prev || 'TARJETA').toUpperCase();
+    sel.disabled = true;
+    try {
+        const resp = await fetch('/api/update-expense', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: expenseId, payment_method: newMethod })
+        });
+        const data = await resp.json();
+        if (!data.success) {
+            sel.value = prevMethod;
+            showDepToast(data.message || 'No se pudo cambiar el método', true);
+            return;
+        }
+        showDepToast(`Gasto #${expenseId} movido a ${newMethod}`);
+        await refreshDeposits(SELECTED_DEPOSIT_ID);
+    } catch (err) {
+        sel.value = prevMethod;
+        showDepToast('Error de red al actualizar método', true);
+    } finally {
+        sel.disabled = false;
     }
 }
 
@@ -577,6 +734,10 @@ async function loadDepositReport() {
     document.getElementById('kpi-deposit').textContent = fmtMoney(sum.deposit_amount);
     document.getElementById('kpi-spent').textContent = fmtMoney(sum.total_spent);
     document.getElementById('kpi-count').textContent = `${sum.expense_count} movimiento${sum.expense_count === 1 ? '' : 's'}`;
+    const splitEl = document.getElementById('kpi-method-split');
+    if (splitEl) {
+        splitEl.textContent = `Efectivo: ${fmtMoney(sum.spent_efectivo || 0)} · Tarjeta: ${fmtMoney(sum.spent_digital || 0)}`;
+    }
 
     const remLabel = document.getElementById('kpi-remaining-label');
     const remEl = document.getElementById('kpi-remaining');
@@ -633,6 +794,13 @@ async function loadDepositReport() {
     } else {
         tbody.innerHTML = rep.expenses.map(e => {
             const balClass = e.running_balance < 0 ? 'text-rose-500' : 'text-emerald-500';
+            const rawPm = String(e.payment_method || 'TARJETA').toUpperCase();
+            const pm = rawPm === 'EFECTIVO' ? 'EFECTIVO' : 'TARJETA';
+            const opts = ['EFECTIVO', 'TARJETA'];
+            const pmCls = pm === 'EFECTIVO'
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                : 'border-blue-500/40 bg-blue-500/10 text-blue-300';
+            const pmOptionsHtml = opts.map(m => `<option value="${escapeHtml(m)}" ${pm === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('');
             return `
                 <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td class="p-3 whitespace-nowrap text-[11px] font-bold text-slate-400">#${escapeHtml(e.id || '—')}</td>
@@ -640,7 +808,12 @@ async function loadDepositReport() {
                     <td class="p-3 font-bold text-slate-900 dark:text-white">${escapeHtml(e.merchant)}</td>
                     <td class="p-3"><span class="px-2 py-0.5 rounded-lg bg-primary/10 text-primary text-[10px] font-bold">${escapeHtml(e.category)}</span></td>
                     <td class="p-3 whitespace-nowrap text-slate-500 dark:text-slate-400">${escapeHtml(e.type || 'Normal')}</td>
-                    <td class="p-3 whitespace-nowrap text-slate-500 dark:text-slate-400">${escapeHtml(e.payment_method)}</td>
+                    <td class="p-3 whitespace-nowrap">
+                        <span class="print-only text-slate-700 font-semibold">${escapeHtml(pm)}</span>
+                        <select class="no-print form-input text-[10px] font-bold py-1 px-2 ${pmCls}" data-prev="${escapeHtml(pm)}" onchange="updateExpenseMethodInline(this, ${Number(e.id)})">
+                            ${pmOptionsHtml}
+                        </select>
+                    </td>
                     <td class="p-3 text-slate-500 dark:text-slate-400 max-w-[220px] truncate audit-detail-cell" title="${escapeHtml(e.details)}">${escapeHtml(e.details || '—')}</td>
                     <td class="p-3 text-right font-bold text-rose-500 whitespace-nowrap">-${fmtMoney(e.total)}</td>
                     <td class="p-3 text-right font-extrabold ${balClass} whitespace-nowrap">${fmtMoney(e.running_balance)}</td>
@@ -670,7 +843,7 @@ function openDepositModal(editId = null) {
         document.getElementById('dep-date').value = d.date;
         document.getElementById('dep-amount').value = d.amount;
         document.getElementById('dep-concept').value = d.concept;
-        document.getElementById('dep-method').value = d.payment_method || 'TRANSFERENCIA';
+        document.getElementById('dep-method').value = (String(d.payment_method || '').toUpperCase() === 'EFECTIVO') ? 'EFECTIVO' : 'TARJETA';
         document.getElementById('dep-notes').value = d.notes || '';
         document.getElementById('dep-submit-btn').textContent = 'Actualizar Depósito';
     } else {
@@ -679,7 +852,7 @@ function openDepositModal(editId = null) {
         document.getElementById('dep-date').value = '{{ today_str }}';
         document.getElementById('dep-amount').value = '';
         document.getElementById('dep-concept').value = '';
-        document.getElementById('dep-method').value = 'TRANSFERENCIA';
+        document.getElementById('dep-method').value = 'TARJETA';
         document.getElementById('dep-notes').value = '';
         document.getElementById('dep-submit-btn').textContent = 'Guardar Depósito';
     }
@@ -740,6 +913,7 @@ function printDepositReport() {
 
 document.addEventListener('DOMContentLoaded', () => {
     if (window.lucide) lucide.createIcons();
+    renderReconciliation();
     if (DEPOSITS.length) {
         SELECTED_DEPOSIT_ID = DEPOSITS[0].id;
     }

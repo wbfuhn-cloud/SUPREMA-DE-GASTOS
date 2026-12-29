@@ -26,7 +26,7 @@ from src.database import DatabaseManager, DatabaseUnavailable, CloudflareDatabas
 from src.dashboard import DashboardGenerator
 from src.transactions_view import TransactionsViewGenerator
 from src.details_view import DetailsViewGenerator
-from src.deposits_view import build_deposit_report, summarize_deposits
+from src.deposits_view import build_deposit_report, build_reconciliation_summary, summarize_deposits
 from src.excel_export import ExcelExporter
 
 logging.basicConfig(level=logging.INFO)
@@ -933,7 +933,7 @@ def transactions_view():
 
         data = TransactionsViewGenerator.generate_html(expenses, selected_year=year, available_years=available_years)
         data['transactions_hint'] = (
-            'Mostrando los 150 movimientos más recientes. Elige un año para consultar su historial completo.'
+            'Mostrando los 150 movimientos más recientes. Usa el buscador para consultar todos los años de la base de datos o elige un año arriba.'
             if year is None and len(expenses) >= 150 else ''
         )
         html = render_template('transactions.html', **data)
@@ -976,16 +976,14 @@ def deposits_page():
         deposits = db_manager.get_deposits(limit=200)
         expenses = db_manager.get_all_expenses()
         summary_list = summarize_deposits(deposits, expenses, today_str=today_str)
-        payment_methods = sorted(set(
-            ['TARJETA', 'TRANSFERENCIA', 'EFECTIVO'] + [
-                str(e.get('payment_method') or '').strip().upper()
-                for e in expenses if e.get('payment_method')
-            ]
-        ))
+        reconciliation = build_reconciliation_summary(deposits, expenses, cutoff_date=today_str, include_debt_loan=False)
+        payment_methods = ['EFECTIVO', 'TARJETA']
         html = render_template(
             'deposits.html',
             deposits=summary_list,
             deposits_json=json.dumps(summary_list, ensure_ascii=False),
+            reconciliation=reconciliation,
+            reconciliation_json=json.dumps(reconciliation, ensure_ascii=False),
             payment_methods=payment_methods,
             today_str=today_str,
             current_time=datetime.now().strftime('%d %b %H:%M'),
@@ -1020,12 +1018,147 @@ def get_expenses():
         return jsonify({'success': False, 'message': sanitize_public_error(e)}), 500
 
 
+@app.route('/api/transactions/search', methods=['GET'])
+def search_transactions():
+    query = (request.args.get('q') or '').strip()
+    date_from = (request.args.get('from') or '').strip() or None
+    date_to = (request.args.get('to') or '').strip() or None
+    category = (request.args.get('category') or '').strip().upper() or None
+    expense_type = (request.args.get('type') or '').strip() or None
+    payment_method = (request.args.get('method') or '').strip().upper() or None
+    source = 'database'
+
+    try:
+        if hasattr(db_manager, 'search_expenses'):
+            expenses = db_manager.search_expenses(
+                query=query,
+                date_from=date_from,
+                date_to=date_to,
+                category=category,
+                expense_type=expense_type,
+                payment_method=payment_method,
+            )
+            all_cats = db_manager.get_categories()
+        else:
+            expenses = _filter_expenses_in_memory(
+                db_manager.get_all_expenses(),
+                query, date_from, date_to, category, expense_type, payment_method,
+            )
+            all_cats = sorted(set(
+                str(e.get('category', '')).strip().upper()
+                for e in expenses if e.get('category')
+            ))
+    except DatabaseUnavailable as e:
+        logger.warning('Búsqueda global sin conexión a BD principal, usando copia local: %s', e)
+        try:
+            from src.local_expenses import read_local_expenses
+            snapshot = read_local_expenses(Path(root_dir) / 'database' / 'expenses.db')
+            expenses = _filter_expenses_in_memory(
+                snapshot['expenses'],
+                query, date_from, date_to, category, expense_type, payment_method,
+            )
+            all_cats = sorted(set(str(c).strip().upper() for c in snapshot.get('categories', []) if c))
+            source = 'local_backup'
+        except Exception as local_err:
+            logger.error('Fallo también la búsqueda en copia local: %s', local_err)
+            return jsonify({'success': False, 'message': sanitize_public_error(local_err)}), 503
+    except Exception as e:
+        logger.error('Error buscando transacciones: %s', e, exc_info=True)
+        return jsonify({'success': False, 'message': sanitize_public_error(e)}), 500
+
+    total = 0.0
+    efectivo = 0.0
+    tarjeta = 0.0
+    years_found = set()
+    for e in expenses:
+        amount = float(e.get('total', 0) or 0)
+        total += amount
+        raw_method = str(e.get('payment_method', 'TARJETA') or 'TARJETA').strip().upper()
+        if raw_method == 'EFECTIVO':
+            efectivo += amount
+        else:
+            tarjeta += amount
+        year_part = str(e.get('date', ''))[:4]
+        if year_part.isdigit():
+            years_found.add(int(year_part))
+
+    rows_html = TransactionsViewGenerator.build_rows_html(
+        expenses,
+        group_by_year=True,
+        all_cats=all_cats,
+    )
+    if not expenses:
+        rows_html = (
+            '<tr class="search-empty-row"><td colspan="9" class="p-8 text-center text-sm '
+            'font-semibold text-slate-400">No se encontraron transacciones en toda la base de datos.</td></tr>'
+        )
+
+    return jsonify({
+        'success': True,
+        'count': len(expenses),
+        'total': round(total, 2),
+        'efectivo': round(efectivo, 2),
+        'tarjeta': round(tarjeta, 2),
+        'years_found': sorted(years_found, reverse=True),
+        'source': source,
+        'rows_html': rows_html,
+    })
+
+
+def _norm_txt(val) -> str:
+    txt = str(val or '').lower()
+    for src, dst in (('á', 'a'), ('é', 'e'), ('í', 'i'), ('ó', 'o'), ('ú', 'u'), ('ü', 'u')):
+        txt = txt.replace(src, dst)
+    return txt
+
+
+def _filter_expenses_in_memory(
+    expenses,
+    query='',
+    date_from=None,
+    date_to=None,
+    category=None,
+    expense_type=None,
+    payment_method=None,
+):
+    q_norm = _norm_txt(query).strip()
+    q_id = q_norm.lstrip('#').strip()
+    out = []
+    for e in expenses:
+        if q_norm:
+            merchant = _norm_txt(e.get('merchant', ''))
+            details = _norm_txt(e.get('details', ''))
+            cat_l = _norm_txt(e.get('category', ''))
+            eid = _norm_txt(e.get('id', ''))
+            if not (q_norm in merchant or q_norm in details or q_norm in cat_l or (q_id or q_norm) in eid):
+                continue
+        date_val = str(e.get('date', '') or '')
+        if date_from and date_val < date_from:
+            continue
+        if date_to and date_val > date_to:
+            continue
+        if category and category not in str(e.get('category', '') or '').upper():
+            continue
+        if expense_type and str(e.get('type', '') or '') != expense_type:
+            continue
+        if payment_method:
+            raw_pm = str(e.get('payment_method', 'TARJETA') or 'TARJETA').strip().upper()
+            norm_pm = 'EFECTIVO' if raw_pm == 'EFECTIVO' else 'TARJETA'
+            if norm_pm != payment_method:
+                continue
+        out.append(e)
+    return out
+
+
 @app.route('/api/update-expense', methods=['POST'])
 def update_expense():
     data = request.get_json(force=True) or {}
     expense_id = data.get('id')
     if not expense_id:
         return jsonify({'success': False, 'message': 'ID faltante'}), 400
+    if 'payment_method' in data and data['payment_method'] is not None:
+        raw_pm = str(data['payment_method']).strip().upper()
+        data['payment_method'] = 'EFECTIVO' if raw_pm == 'EFECTIVO' else 'TARJETA'
     success, message = db_manager.update_expense(expense_id, data)
     if success:
         _invalidate_views()
@@ -1058,10 +1191,19 @@ def get_categories():
 def api_list_deposits():
     try:
         today_str = request.args.get('cutoff') or datetime.now().strftime('%Y-%m-%d')
+        include_debt_loan = str(request.args.get('include_debt_loan', '0')).lower() in ('1', 'true', 'yes', 'si')
         deposits = db_manager.get_deposits(limit=200)
         expenses = db_manager.get_all_expenses()
         summary_list = summarize_deposits(deposits, expenses, today_str=today_str)
-        return jsonify({'success': True, 'deposits': summary_list, 'count': len(summary_list)})
+        reconciliation = build_reconciliation_summary(
+            deposits, expenses, cutoff_date=today_str, include_debt_loan=include_debt_loan
+        )
+        return jsonify({
+            'success': True,
+            'deposits': summary_list,
+            'reconciliation': reconciliation,
+            'count': len(summary_list),
+        })
     except Exception as e:
         return jsonify({'success': False, 'message': sanitize_public_error(e)}), 500
 
@@ -1071,6 +1213,9 @@ def api_add_deposit():
     data = request.get_json(force=True) or {}
     if not data:
         return jsonify({'success': False, 'message': 'Payload vacío'}), 400
+    if 'payment_method' in data and data['payment_method'] is not None:
+        raw_pm = str(data['payment_method']).strip().upper()
+        data['payment_method'] = 'EFECTIVO' if raw_pm == 'EFECTIVO' else 'TARJETA'
     success, message = db_manager.add_deposit(data)
     if success:
         _invalidate_views()
@@ -1081,6 +1226,9 @@ def api_add_deposit():
 @app.route('/api/deposits/<int:deposit_id>/update', methods=['POST'])
 def api_update_deposit(deposit_id: int):
     data = request.get_json(force=True) or {}
+    if 'payment_method' in data and data['payment_method'] is not None:
+        raw_pm = str(data['payment_method']).strip().upper()
+        data['payment_method'] = 'EFECTIVO' if raw_pm == 'EFECTIVO' else 'TARJETA'
     success, message = db_manager.update_deposit(deposit_id, data)
     if success:
         _invalidate_views()
@@ -1107,8 +1255,10 @@ def api_deposit_report(deposit_id: int):
         include_debt_loan = str(request.args.get('include_debt_loan', '0')).lower() in ('1', 'true', 'yes', 'si')
         start_date = str(deposit.get('date') or cutoff)[:10]
         if cutoff >= start_date:
+            pm_upper = str(payment_method).strip().upper()
+            query_pm = None if pm_upper in ('TARJETA', 'DIGITAL', 'TRANSFERENCIA') else (pm_upper or None)
             expenses = db_manager.get_expenses_in_range(
-                start_date, cutoff, payment_method=payment_method or None, include_debt_loan=include_debt_loan
+                start_date, cutoff, payment_method=query_pm, include_debt_loan=include_debt_loan
             )
         else:
             expenses = []

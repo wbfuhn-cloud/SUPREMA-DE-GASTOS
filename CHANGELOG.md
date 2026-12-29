@@ -2,6 +2,36 @@
 Formato: [Versión] — YYYY-MM-DD
 Tipos de cambio: AGREGAR | MODIFICAR | ELIMINAR | CORREGIR | REVERTIR
 
+## [v3.4.0] — 2026-12-29
+### CORREGIR / HOMOLOGACIÓN INTEGRAL DEL HISTORIAL 2025 DESDE EXCEL ORIGINAL
+- **Homologación 100% fiel de `DATA 2025/2025.xlsx` (`GASTO CORRIENTE`) en Cloudflare D1 y SQLite local**:
+  - **Motivo**: El año 2025 en la base de datos estaba incompleto y mal indexado (solo tenía 446 registros por `$119,516.13`, 432 sin descripción, 0 en `EFECTIVO`, faltaban los meses Ago–Dic y había typos de mes indexados en enero o como `NAN`/`GENERIC`).
+  - **Solución implementada (`scripts/homologar_2025.py`)**:
+    1. Respaldo completo previo en `backups/` (`expenses_sqlite_before_2025_homologacion_20261229_113209.db`, `sqlite_2025_snapshot_20261229_113209.json` y `d1_2025_snapshot_20261229_113209.json`).
+    2. Corrección de typos en columna `MES` (`JUINIO`→`JUNIO`, `OCTIBRE`→`OCTUBRE`, `NOVIMEBRE`→`NOVIEMBRE`, `DCIEMBRE`/`DICIMEBRE`/`DICMEBRE`/`DICIEMRBE`→`DICIEMBRE`) y generación exacta de `date` (`2025-MM-DD`), `day`, `month` y `week`.
+    3. Exclusión de las 15 filas con costo `<= $0` / vacío, quedando **932 registros válidos** con suma exacta de **`$248,098.22`**.
+    4. Preservación íntegra del 100% de las descripciones (`DES. GENERAL`, 930 con texto completo y 2 vacías de origen + 4 notas de columnas extra anexadas).
+    5. Normalización de métodos de pago: `376 EFECTIVO` y `556 TARJETA` (incluyendo los 2 vacíos asignados a `TARJETA`).
+    6. Carga atómica por *staging* (`HOMOLOGACION_2025_STAGING`) en Cloudflare D1 y transacción atómica en `database/expenses.db`, manteniendo intactos todos los registros de 2026 (`564` / `$267,663.94` en D1; `418` / `$198,191.77` en copia local).
+  - **Archivos afectados**: `scripts/homologar_2025.py`, `database/expenses.db`, Cloudflare D1 (`expenses`), `CHANGELOG.md`
+  - **Cómo revertir**: Restaurar `backups/d1_2025_snapshot_20261229_113209.json` y `backups/expenses_sqlite_before_2025_homologacion_20261229_113209.db`.
+### PRUEBAS REALIZADAS
+- [x] Comparación fila a fila (multiconjunto exacto) entre `DATA 2025/2025.xlsx`, Cloudflare D1 y `database/expenses.db`: 0 diferencias.
+- [x] Verificación de `/transactions?year=2025` y `/api/transactions/search`: descripciones completas visibles.
+- [x] Verificación de integridad de 2026 antes y después: sin cambios.
+
+## [v3.3.1] — 2026-12-29
+### CORREGIR
+- **Búsqueda global en todos los años de la base de datos en Transacciones**:
+  - `src/database.py`: Se añadió `search_expenses(...)` (con helper SQL parametrizado `_build_expense_search_query`) en `BaseDatabaseManager`, `DatabaseManager` (SQLite) y `CloudflareDatabaseManager` (D1) para buscar por comercio, detalles, categoría e ID (`#id`) en **todos los años** de la tabla `expenses`, junto con filtros opcionales de fecha, categoría, tipo y método de pago.
+  - `src/transactions_view.py`: Se extrajo `build_rows_html(...)` para reutilizar la generación de filas y separadores por año.
+  - `src/server.py`: Se añadió el endpoint `GET /api/transactions/search` con respaldo automático a la copia local (`database/expenses.db`) cuando la base principal no está disponible, y se actualizó el texto informativo en `/transactions`.
+  - `src/templates/transactions.html`: La barra de búsqueda superior ahora consulta `/api/transactions/search` con debounce de 250 ms y control de concurrencia (`activeSearchRequestId`) para mostrar coincidencias de **toda la base de datos de todos los años**, actualizando los totales y restaurando la vista original al limpiar la búsqueda.
+  - **Motivo**: Anteriormente el buscador solo filtraba en el DOM las filas visibles en la página actual (150 movimientos más recientes en `TODOS` o solo el año seleccionado), omitiendo registros históricos como `JUDIOS` de otros meses o años.
+  - **Archivos afectados**: `src/database.py`, `src/transactions_view.py`, `src/server.py`, `src/templates/transactions.html`, `tests/test_transactions_search.py`, `CHANGELOG.md`
+### PRUEBAS REALIZADAS
+- [x] Prueba unitaria e integración `tests/test_transactions_search.py` (búsqueda multi-año fuera del límite de 150, filtros, ID con `#`, endpoint API y fallback local).
+
 ## [v3.3.0] - 2026-09-07
 ### AGREGAR / POTENCIACIÓN DEL AUTO-ACTUALIZADOR RECURSIVO EN INICIAR.BAT
 - **Motivo**: El usuario solicitó rectificar todos los cambios y asegurar que `iniciar.bat` tenga la capacidad completa de sincronizar, descargar y parchear el código cada vez que se publique una nueva versión en GitHub.

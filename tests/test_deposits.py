@@ -9,7 +9,7 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
 from src.database import LocalDatabaseManager
-from src.deposits_view import build_deposit_report, summarize_deposits
+from src.deposits_view import build_deposit_report, build_reconciliation_summary, summarize_deposits
 
 
 class TestDepositsFeature(unittest.TestCase):
@@ -72,11 +72,11 @@ class TestDepositsFeature(unittest.TestCase):
         self.assertEqual(report_full["summary"]["remaining_balance"], -100.0)
         self.assertTrue(report_full["summary"]["is_overdraft"])
 
-        # Filtro por método de pago TARJETA al 2026-12-15: solo SUPER (1200)
-        expenses_card = self.db.get_expenses_in_range("2026-12-05", "2026-12-15", payment_method="TARJETA", include_debt_loan=False)
+        # Filtro por método de pago TARJETA al 2026-12-15: agrupa SUPER (TARJETA 1200) + CFE (TRANSFERENCIA 600) = 1800
+        expenses_card = self.db.get_expenses_in_range("2026-12-05", "2026-12-15", include_debt_loan=False)
         report_card = build_deposit_report(dep, expenses_card, cutoff_date="2026-12-15", payment_method="TARJETA")
-        self.assertEqual(report_card["summary"]["total_spent"], 1200.0)
-        self.assertEqual(report_card["summary"]["remaining_balance"], 1300.0)
+        self.assertEqual(report_card["summary"]["total_spent"], 1800.0)
+        self.assertEqual(report_card["summary"]["remaining_balance"], 700.0)
 
         # Incluir préstamos al 2026-12-10: 1200 + 800 + 1000 = 3000
         expenses_debt = self.db.get_expenses_in_range("2026-12-05", "2026-12-10", include_debt_loan=True)
@@ -138,6 +138,60 @@ class TestDepositsFeature(unittest.TestCase):
             r_page = client.get("/deposits")
             self.assertEqual(r_page.status_code, 200)
             self.assertIn(b"ANTICIPO PROYECTO", r_page.data)
+            self.assertIn(b"reconciliation-panel", r_page.data)
+
+            # Vista HTML /transactions con selector y filtro de método
+            r_tx = client.get("/transactions")
+            self.assertEqual(r_tx.status_code, 200)
+            self.assertIn(b"filter-method", r_tx.data)
+            self.assertIn(b"handleMethodChange", r_tx.data)
+        finally:
+            server_mod.db_manager = original_db
+
+    def test_reconciliation_and_move_expense_method(self):
+        import src.server as server_mod
+        original_db = server_mod.db_manager
+        server_mod.db_manager = self.db
+        try:
+            # Depósitos: 2000 en EFECTIVO y 3000 en TRANSFERENCIA (total 5000)
+            self.db.add_deposit({"date": "2026-12-05", "amount": 2000.0, "concept": "Caja Efectivo", "payment_method": "EFECTIVO"})
+            self.db.add_deposit({"date": "2026-12-05", "amount": 3000.0, "concept": "Banco Transf", "payment_method": "TRANSFERENCIA"})
+
+            # Gastos desde 2026-12-05 al 2026-12-15 (sin préstamos ni unconfirmed):
+            # SUPER 1200 (TARJETA -> DIGITAL), GASOLINERA 800 (EFECTIVO), CFE 600 (TRANSFERENCIA -> DIGITAL)
+            rec = build_reconciliation_summary(
+                self.db.get_deposits(), self.db.get_all_expenses(), cutoff_date="2026-12-15", include_debt_loan=False
+            )
+            self.assertEqual(rec["efectivo"]["deposited"], 2000.0)
+            self.assertEqual(rec["efectivo"]["spent"], 800.0)
+            self.assertEqual(rec["efectivo"]["remaining"], 1200.0)
+            self.assertEqual(rec["digital"]["deposited"], 3000.0)
+            self.assertEqual(rec["digital"]["spent"], 1800.0)
+            self.assertEqual(rec["digital"]["remaining"], 1200.0)
+            self.assertEqual(rec["total"]["remaining"], 2400.0)
+
+            # Mover SUPER (1200) de TARJETA -> EFECTIVO vía API /api/update-expense
+            super_exp = [e for e in self.db.get_all_expenses() if e["merchant"] == "SUPER"][0]
+            client = server_mod.app.test_client()
+            r_upd = client.post("/api/update-expense", json={"id": super_exp["id"], "payment_method": "efectivo"})
+            self.assertEqual(r_upd.status_code, 200)
+            self.assertTrue(json.loads(r_upd.data)["success"])
+
+            # Verificar cuadre actualizado vía /api/deposits
+            r_list = client.get("/api/deposits?cutoff=2026-12-15")
+            self.assertEqual(r_list.status_code, 200)
+            rec2 = json.loads(r_list.data)["reconciliation"]
+            self.assertEqual(rec2["efectivo"]["spent"], 2000.0)
+            self.assertEqual(rec2["efectivo"]["remaining"], 0.0)
+            self.assertEqual(rec2["digital"]["spent"], 600.0)
+            self.assertEqual(rec2["digital"]["remaining"], 2400.0)
+
+            # Filtro DIGITAL en informe de depósito
+            dep_id = json.loads(r_list.data)["deposits"][0]["id"]
+            r_dig = client.get(f"/api/deposits/{dep_id}/report?cutoff=2026-12-15&payment_method=DIGITAL")
+            self.assertEqual(r_dig.status_code, 200)
+            rep_dig = json.loads(r_dig.data)["report"]
+            self.assertEqual(rep_dig["summary"]["total_spent"], 600.0)
         finally:
             server_mod.db_manager = original_db
 

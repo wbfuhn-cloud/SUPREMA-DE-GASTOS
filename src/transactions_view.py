@@ -22,6 +22,9 @@ class TransactionsViewGenerator:
         date_label   = TransactionsViewGenerator._format_date_es(date_raw) if date_raw else '—'
         merchant_val = str(e.get('merchant', '')).upper()
         category_val = str(e.get('category', '')).upper()
+        raw_method   = str(e.get('payment_method', 'TARJETA') or 'TARJETA').strip().upper()
+        method_val   = 'EFECTIVO' if raw_method == 'EFECTIVO' else 'TARJETA'
+        method_bucket = method_val
         type_val     = str(e.get('type', ''))
         details_val  = str(e.get('details', '')).replace('<', '&lt;').replace('>', '&gt;')
 
@@ -33,7 +36,12 @@ class TransactionsViewGenerator:
                 'onclick="confirmExpense(' + str(eid) + ', this)">&#10003;</button>'
             )
 
-        r = '<tr class="tx-row ' + row_bg + ' ' + row_hover + '" data-amount="' + str(total_val) + '">'
+        r = (
+            '<tr class="tx-row ' + row_bg + ' ' + row_hover + '" '
+            'data-amount="' + str(total_val) + '" '
+            'data-method="' + method_val + '" '
+            'data-bucket="' + method_bucket + '">'
+        )
         r += '<td class="p-3 text-[10px] font-bold text-slate-400">#' + str(eid) + '</td>'
         r += (
             '<td class="p-3"><div class="date-wrapper" onclick="this.querySelector(\'.date-hidden\').showPicker()">'
@@ -68,6 +76,25 @@ class TransactionsViewGenerator:
             '<option value="Normal"' + (' selected' if type_val == 'Normal' else '') + '>Normal</option>'
             '<option value="Deuda"' + (' selected' if type_val == 'Deuda' else '') + '>Deuda</option>'
             '<option value="Prestamo"' + (' selected' if type_val == 'Prestamo' else '') + '>Préstamo</option>'
+            '</select>'
+            '</td>'
+        )
+        method_opts = ['EFECTIVO', 'TARJETA']
+        method_cls = (
+            'border-amber-500/40 bg-amber-500/10 text-amber-300'
+            if method_val == 'EFECTIVO'
+            else 'border-blue-500/40 bg-blue-500/10 text-blue-300'
+        )
+        method_options_html = "".join(
+            '<option value="' + m + '"' + (' selected' if method_val == m else '') + '>' + m + '</option>'
+            for m in method_opts
+        )
+        r += (
+            '<td class="p-3">'
+            '<select class="form-input text-xs font-bold method-select ' + method_cls + '" '
+            'data-field="payment_method" '
+            'onchange="handleMethodChange(this, ' + str(eid) + ')">'
+            + method_options_html +
             '</select>'
             '</td>'
         )
@@ -112,6 +139,36 @@ class TransactionsViewGenerator:
             return d_str
 
     @staticmethod
+    def build_rows_html(expenses: list, group_by_year: bool = True, all_cats=None) -> str:
+        if all_cats is None:
+            all_cats = sorted(set(
+                str(e.get('category', '')).strip().upper()
+                for e in expenses if e.get('category')
+            ))
+        rows_html = ""
+        if group_by_year and expenses:
+            by_year = defaultdict(list)
+            for e in expenses:
+                y = str(e.get('date', ''))[:4] or 'SIN AÑO'
+                by_year[y].append(e)
+            for year_key in sorted(by_year.keys(), reverse=True):
+                year_expenses = by_year[year_key]
+                year_total = sum(float(e.get('total', 0) or 0) for e in year_expenses)
+                rows_html += (
+                    '<tr class="year-separator"><td colspan="9">'
+                    '<div class="flex items-center justify-between px-2 py-3">'
+                    '<span class="text-sm font-black text-primary tracking-widest">AÑO ' + year_key + '</span>'
+                    '<span class="text-sm font-bold text-slate-400">$' + '{:,.2f}'.format(year_total) + '</span>'
+                    '</div></td></tr>'
+                )
+                for e in year_expenses:
+                    rows_html += TransactionsViewGenerator._build_row(e, all_cats)
+        else:
+            for e in expenses:
+                rows_html += TransactionsViewGenerator._build_row(e, all_cats)
+        return rows_html
+
+    @staticmethod
     def generate_html(expenses: list, selected_year=None, available_years=None) -> str:
 
         # ── Year tabs ───────────────────────────────────────────────────────
@@ -134,27 +191,11 @@ class TransactionsViewGenerator:
         cats_json = json.dumps(all_cats)
 
         # ── Group by year if showing all ────────────────────────────────────
-        rows_html = ""
-        if selected_year is None and available_years:
-            by_year = defaultdict(list)
-            for e in expenses:
-                y = str(e.get('date', ''))[:4]
-                by_year[y].append(e)
-            for year_key in sorted(by_year.keys(), reverse=True):
-                year_expenses = by_year[year_key]
-                year_total = sum(float(e.get('total', 0)) for e in year_expenses)
-                rows_html += (
-                    '<tr class="year-separator"><td colspan="8">'
-                    '<div class="flex items-center justify-between px-2 py-3">'
-                    '<span class="text-sm font-black text-primary tracking-widest">AÑO ' + year_key + '</span>'
-                    '<span class="text-sm font-bold text-slate-400">$' + '{:,.2f}'.format(year_total) + '</span>'
-                    '</div></td></tr>'
-                )
-                for e in year_expenses:
-                    rows_html += TransactionsViewGenerator._build_row(e, all_cats)
-        else:
-            for e in expenses:
-                rows_html += TransactionsViewGenerator._build_row(e, all_cats)
+        rows_html = TransactionsViewGenerator.build_rows_html(
+            expenses,
+            group_by_year=bool(selected_year is None and available_years),
+            all_cats=all_cats,
+        )
 
         # ── Category options (filter) ────────────────────────────────────────────────
         cat_opts = '<option value="">Categorías</option>' + "".join(

@@ -64,6 +64,16 @@ def _normalize_expense_data(data: Dict) -> Dict:
     def get_expenses_by_year(self, year: int, include_paid: bool = True) -> List[Dict]: pass
     def get_all_expenses(self, include_paid: bool = True) -> List[Dict]: pass
     def get_expenses(self, limit: int = 200, offset: int = 0, include_paid: bool = True) -> List[Dict]: pass
+    def search_expenses(
+        self,
+        query: str = '',
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        category: Optional[str] = None,
+        expense_type: Optional[str] = None,
+        payment_method: Optional[str] = None,
+        include_paid: bool = True,
+    ) -> List[Dict]: pass
     def get_categories(self) -> List[str]: pass
     def get_budgets(self) -> List[Dict]: pass
     def get_monthly_spending_by_category(self, month: str, year: int) -> Dict[str, float]: pass
@@ -222,6 +232,33 @@ class LocalDatabaseManager(BaseDatabaseManager):
 
     def get_all_expenses(self, include_paid: bool = True) -> List[Dict]:
         return self.get_expenses(limit=-1, include_paid=include_paid)
+
+    def search_expenses(
+        self,
+        query: str = '',
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        category: Optional[str] = None,
+        expense_type: Optional[str] = None,
+        payment_method: Optional[str] = None,
+        include_paid: bool = True,
+    ) -> List[Dict]:
+        sql, params = _build_expense_search_query(
+            query=query,
+            date_from=date_from,
+            date_to=date_to,
+            category=category,
+            expense_type=expense_type,
+            payment_method=payment_method,
+            include_paid=include_paid,
+        )
+        try:
+            conn = self._get_connection()
+            rows = conn.execute(sql, tuple(params)).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.Error as e:
+            self._logger.error(f"Error searching expenses: {e}")
+            return []
 
     def get_expenses(self, limit: int = 200, offset: int = 0, include_paid: bool = True) -> List[Dict]:
         cache_key = (limit, offset, include_paid)
@@ -665,6 +702,27 @@ class CloudflareDatabaseManager(BaseDatabaseManager):
     def get_all_expenses(self, include_paid: bool = True) -> List[Dict]:
         return self.get_expenses(limit=-1, include_paid=include_paid)
 
+    def search_expenses(
+        self,
+        query: str = '',
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        category: Optional[str] = None,
+        expense_type: Optional[str] = None,
+        payment_method: Optional[str] = None,
+        include_paid: bool = True,
+    ) -> List[Dict]:
+        sql, params = _build_expense_search_query(
+            query=query,
+            date_from=date_from,
+            date_to=date_to,
+            category=category,
+            expense_type=expense_type,
+            payment_method=payment_method,
+            include_paid=include_paid,
+        )
+        return self._query(sql, params)
+
     def get_expenses(self, limit: int = 200, offset: int = 0, include_paid: bool = True) -> List[Dict]:
         cache_key = (limit, offset, include_paid)
         if (time.time() - self._cache_last_check) < self._cache_ttl and self._cache_data and self._cache_key == cache_key:
@@ -869,6 +927,94 @@ class CloudflareDatabaseManager(BaseDatabaseManager):
 # ---
 # Factoría inteligente que determina qué BD usar basándose en el .env
 # ---
+def _normalize_search_text(value: str) -> str:
+    txt = (value or '').strip().lower()
+    for src, dst in (
+        ('á', 'a'), ('é', 'e'), ('í', 'i'), ('ó', 'o'), ('ú', 'u'), ('ü', 'u'),
+    ):
+        txt = txt.replace(src, dst)
+    return txt
+
+
+def _sql_norm_expr(col_expr: str) -> str:
+    expr = f"LOWER({col_expr})"
+    for src, dst in (
+        ('Á', 'a'), ('á', 'a'),
+        ('É', 'e'), ('é', 'e'),
+        ('Í', 'i'), ('í', 'i'),
+        ('Ó', 'o'), ('ó', 'o'),
+        ('Ú', 'u'), ('ú', 'u'),
+        ('Ü', 'u'), ('ü', 'u'),
+        ('Ñ', 'ñ'),
+    ):
+        expr = f"REPLACE({expr}, '{src}', '{dst}')"
+    return expr
+
+
+def _build_expense_search_query(
+    query: str = '',
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    category: Optional[str] = None,
+    expense_type: Optional[str] = None,
+    payment_method: Optional[str] = None,
+    include_paid: bool = True,
+) -> Tuple[str, List]:
+    """Construye una consulta SQL parametrizada sobre todos los años de expenses (insensible a mayúsculas, acentos y Ñ)."""
+    clauses = []
+    params: List = []
+
+    if not include_paid:
+        clauses.append("status = 'pending'")
+
+    q = (query or '').strip()
+    if q:
+        q_norm = _normalize_search_text(q)
+        q_id = q_norm.lstrip('#').strip()
+        like_text = f'%{q_norm}%'
+        id_clause = 'CAST(id AS TEXT) LIKE ?'
+        m_expr = _sql_norm_expr("COALESCE(merchant, '')")
+        d_expr = _sql_norm_expr("COALESCE(details, '')")
+        c_expr = _sql_norm_expr("COALESCE(category, '')")
+        search_parts = [
+            f"{m_expr} LIKE ?",
+            f"{d_expr} LIKE ?",
+            f"{c_expr} LIKE ?",
+            id_clause,
+        ]
+        params.extend([like_text, like_text, like_text, f'%{q_id or q_norm}%'])
+        clauses.append('(' + ' OR '.join(search_parts) + ')')
+
+    if date_from:
+        clauses.append('date >= ?')
+        params.append(str(date_from).strip())
+
+    if date_to:
+        clauses.append('date <= ?')
+        params.append(str(date_to).strip())
+
+    if category:
+        clauses.append("UPPER(COALESCE(category, '')) LIKE ?")
+        params.append(f'%{str(category).strip().upper()}%')
+
+    if expense_type:
+        clauses.append('type = ?')
+        params.append(str(expense_type).strip())
+
+    if payment_method:
+        pm = str(payment_method).strip().upper()
+        if pm == 'EFECTIVO':
+            clauses.append("UPPER(COALESCE(payment_method, 'TARJETA')) = 'EFECTIVO'")
+        elif pm == 'TARJETA':
+            clauses.append("UPPER(COALESCE(payment_method, 'TARJETA')) != 'EFECTIVO'")
+
+    sql = 'SELECT * FROM expenses'
+    if clauses:
+        sql += ' WHERE ' + ' AND '.join(clauses)
+    sql += ' ORDER BY date DESC, id DESC'
+    return sql, params
+
+
 def get_database_manager(db_path: Optional[str] = None) -> BaseDatabaseManager:
     import os
     load_settings()

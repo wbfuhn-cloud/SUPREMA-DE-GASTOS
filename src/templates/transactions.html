@@ -139,25 +139,43 @@ tailwind.config = {
         {% if transactions_hint %}
         <p class="mb-4 text-xs font-semibold text-slate-500 dark:text-slate-400">{{ transactions_hint }}</p>
         {% endif %}
-        <div class="grid grid-cols-1 md:grid-cols-6 gap-3">
+        <div class="grid grid-cols-1 md:grid-cols-7 gap-3">
             <div class="md:col-span-2">
-                <input type="text" id="filter-search" oninput="applyFilters()" class="form-input" placeholder="&#128269; Buscar...">
+                <input type="text" id="filter-search" oninput="handleSearchInput()" class="form-input" placeholder="&#128269; Buscar en todos los años...">
             </div>
-            <div><input type="date" id="filter-date-from" onchange="applyFilters()" class="form-input"></div>
-            <div><input type="date" id="filter-date-to" onchange="applyFilters()" class="form-input"></div>
-            <div><select id="filter-category" onchange="applyFilters()" class="form-input">{{ cat_opts | safe }}</select></div>
+            <div><input type="date" id="filter-date-from" onchange="handleFilterChange()" class="form-input"></div>
+            <div><input type="date" id="filter-date-to" onchange="handleFilterChange()" class="form-input"></div>
+            <div><select id="filter-category" onchange="handleFilterChange()" class="form-input">{{ cat_opts | safe }}</select></div>
             <div>
-                <select id="filter-type" onchange="applyFilters()" class="form-input">
+                <select id="filter-type" onchange="handleFilterChange()" class="form-input">
                     <option value="">Todos los tipos</option>
                     <option value="Normal">Normal</option>
                     <option value="Deuda">Deuda</option>
                     <option value="Prestamo">Préstamo</option>
                 </select>
             </div>
+            <div>
+                <select id="filter-method" onchange="handleFilterChange()" class="form-input">
+                    <option value="">Todos los métodos</option>
+                    <option value="EFECTIVO">Efectivo</option>
+                    <option value="TARJETA">Tarjeta</option>
+                </select>
+            </div>
         </div>
-        <div class="mt-4 flex items-center justify-between">
-            <span class="text-xs font-bold text-slate-400 uppercase tracking-widest">Total filtrado</span>
-            <span class="text-2xl font-black text-primary" id="filtered-total">$0.00</span>
+        <div id="search-status" class="mt-3 text-xs font-semibold text-slate-400" style="display:none;"></div>
+        <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-4 text-xs font-bold">
+                <span class="px-3 py-1 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300">
+                    Efectivo: <span id="filtered-efectivo">$0.00</span>
+                </span>
+                <span class="px-3 py-1 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-300">
+                    Tarjeta: <span id="filtered-digital">$0.00</span>
+                </span>
+            </div>
+            <div class="flex items-center gap-3">
+                <span class="text-xs font-bold text-slate-400 uppercase tracking-widest">Total filtrado</span>
+                <span class="text-2xl font-black text-primary" id="filtered-total">$0.00</span>
+            </div>
         </div>
     </div>
 
@@ -172,6 +190,7 @@ tailwind.config = {
                         <th class="p-4">Comercio</th>
                         <th class="p-4">Categoría</th>
                         <th class="p-4">Tipo</th>
+                        <th class="p-4">Método</th>
                         <th class="p-4">Detalles</th>
                         <th class="p-4">Monto</th>
                         <th class="p-4 text-center">Acciones</th>
@@ -286,14 +305,173 @@ function cleanUnusedCategories() {
     });
 }
 
-/* ── Filtros ── */
-function applyFilters() {
+/* ── Cambio rápido de Método de Pago (Efectivo / Tarjeta) ── */
+async function handleMethodChange(sel, eid) {
+    var val = (sel.value === 'EFECTIVO') ? 'EFECTIVO' : 'TARJETA';
+    var row = sel.closest('tr');
+    var prevVal = row ? (row.dataset.method || 'TARJETA') : 'TARJETA';
+
+    if (row) {
+        row.dataset.method = val;
+        row.dataset.bucket = val;
+    }
+    sel.classList.remove('border-amber-500/40', 'bg-amber-500/10', 'text-amber-300', 'border-blue-500/40', 'bg-blue-500/10', 'text-blue-300');
+    if (val === 'EFECTIVO') {
+        sel.classList.add('border-amber-500/40', 'bg-amber-500/10', 'text-amber-300');
+    } else {
+        sel.classList.add('border-blue-500/40', 'bg-blue-500/10', 'text-blue-300');
+    }
+    applyFilters();
+
+    var ok = await updateExpense(eid, 'payment_method', val);
+    if (!ok) {
+        sel.value = prevVal;
+        if (row) {
+            row.dataset.method = prevVal;
+            row.dataset.bucket = (prevVal === 'EFECTIVO') ? 'EFECTIVO' : 'TARJETA';
+        }
+        sel.classList.remove('border-amber-500/40', 'bg-amber-500/10', 'text-amber-300', 'border-blue-500/40', 'bg-blue-500/10', 'text-blue-300');
+        if (prevVal === 'EFECTIVO') {
+            sel.classList.add('border-amber-500/40', 'bg-amber-500/10', 'text-amber-300');
+        } else {
+            sel.classList.add('border-blue-500/40', 'bg-blue-500/10', 'text-blue-300');
+        }
+        applyFilters();
+        alert('No se pudo actualizar el método de pago.');
+    }
+}
+
+/* ── Filtros y Búsqueda Global (todos los años) ── */
+var initialRowsHtml = null;
+var isGlobalSearchActive = false;
+var searchDebounceTimer = null;
+var activeSearchRequestId = 0;
+
+function setSearchStatus(text, isError) {
+    var el = document.getElementById('search-status');
+    if (!el) return;
+    if (!text) {
+        el.style.display = 'none';
+        el.textContent = '';
+        return;
+    }
+    el.style.display = 'block';
+    el.textContent = text;
+    el.className = 'mt-3 text-xs font-semibold ' + (isError ? 'text-rose-400' : 'text-sky-400');
+}
+
+function updateSummaryTotals(count, total, totalEfectivo, totalTarjeta) {
+    var vc = document.getElementById('visible-count');
+    if (vc) vc.textContent = count;
+    var ft = document.getElementById('filtered-total');
+    if (ft) ft.textContent = '$' + total.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    var fe = document.getElementById('filtered-efectivo');
+    if (fe) fe.textContent = '$' + totalEfectivo.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    var fd = document.getElementById('filtered-digital');
+    if (fd) fd.textContent = '$' + totalTarjeta.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+}
+
+function restoreInitialRowsIfNeeded() {
+    if (isGlobalSearchActive && initialRowsHtml !== null) {
+        var tbody = document.getElementById('transactions-list');
+        if (tbody) tbody.innerHTML = initialRowsHtml;
+        isGlobalSearchActive = false;
+        setSearchStatus('', false);
+    }
+}
+
+function handleSearchInput() {
+    var search = (document.getElementById('filter-search').value || '').trim();
+    clearTimeout(searchDebounceTimer);
+    if (!search) {
+        activeSearchRequestId++;
+        restoreInitialRowsIfNeeded();
+        applyLocalFilters();
+        return;
+    }
+    searchDebounceTimer = setTimeout(function() {
+        runGlobalSearch();
+    }, 250);
+}
+
+function handleFilterChange() {
+    var search = (document.getElementById('filter-search').value || '').trim();
+    if (search) {
+        runGlobalSearch();
+    } else {
+        applyLocalFilters();
+    }
+}
+
+async function runGlobalSearch() {
+    var search   = (document.getElementById('filter-search').value || '').trim();
+    var from     = document.getElementById('filter-date-from').value;
+    var to       = document.getElementById('filter-date-to').value;
+    var category = (document.getElementById('filter-category').value || '').toUpperCase();
+    var type     = document.getElementById('filter-type').value;
+    var methodEl = document.getElementById('filter-method');
+    var method   = methodEl ? (methodEl.value || '').toUpperCase() : '';
+
+    if (!search) {
+        restoreInitialRowsIfNeeded();
+        applyLocalFilters();
+        return;
+    }
+
+    var reqId = ++activeSearchRequestId;
+    setSearchStatus('Buscando "' + search + '" en toda la base de datos (todos los años)...', false);
+
+    var params = new URLSearchParams();
+    params.set('q', search);
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    if (category) params.set('category', category);
+    if (type) params.set('type', type);
+    if (method) params.set('method', method);
+
+    try {
+        var res = await fetch('/api/transactions/search?' + params.toString());
+        var data = await res.json();
+        if (reqId !== activeSearchRequestId) return;
+
+        if (!res.ok || !data.success) {
+            setSearchStatus('⚠️ Error al buscar en la base de datos: ' + (data.message || 'Error desconocido'), true);
+            return;
+        }
+
+        var tbody = document.getElementById('transactions-list');
+        if (tbody) tbody.innerHTML = data.rows_html || '';
+        isGlobalSearchActive = true;
+
+        updateSummaryTotals(
+            data.count || 0,
+            parseFloat(data.total) || 0,
+            parseFloat(data.efectivo) || 0,
+            parseFloat(data.tarjeta) || 0
+        );
+
+        var yearsLabel = (data.years_found && data.years_found.length)
+            ? ' (' + data.years_found.join(', ') + ')'
+            : '';
+        var backupLabel = data.source === 'local_backup' ? ' [copia local]' : '';
+        var plural = (data.count === 1) ? 'resultado' : 'resultados';
+        setSearchStatus('Mostrando ' + data.count + ' ' + plural + ' en toda la base de datos' + yearsLabel + backupLabel + '.', false);
+    } catch (err) {
+        if (reqId !== activeSearchRequestId) return;
+        console.error('Error en búsqueda global:', err);
+        setSearchStatus('⚠️ No se pudo conectar con el servidor para buscar en toda la base de datos.', true);
+    }
+}
+
+function applyLocalFilters() {
     var search   = (document.getElementById('filter-search').value || '').toLowerCase();
     var from     = document.getElementById('filter-date-from').value;
     var to       = document.getElementById('filter-date-to').value;
     var category = (document.getElementById('filter-category').value || '').toUpperCase();
     var type     = document.getElementById('filter-type').value;
-    var count = 0, total = 0;
+    var methodEl = document.getElementById('filter-method');
+    var method   = methodEl ? (methodEl.value || '').toUpperCase() : '';
+    var count = 0, total = 0, totalEfectivo = 0, totalTarjeta = 0;
 
     document.querySelectorAll('#transactions-list .tx-row').forEach(function(row) {
         /* Leer valores desde atributos data-* del <tr> y de los inputs */
@@ -306,28 +484,40 @@ function applyFilters() {
         var categoryVal = categoryElem ? (categoryElem.dataset.val || categoryElem.value || '').toUpperCase() : '';
         var typeInp     = row.querySelector('select[data-field="type"]');
         var typeVal     = typeInp ? typeInp.value : '';
+        var methodInp   = row.querySelector('select[data-field="payment_method"]');
+        var rawMethod   = (methodInp ? methodInp.value : (row.dataset.method || '')).toUpperCase();
+        var methodVal   = (rawMethod === 'EFECTIVO') ? 'EFECTIVO' : 'TARJETA';
         var detailsTa   = row.querySelector('textarea[data-field="details"]');
         var detailsVal  = detailsTa ? detailsTa.value.toLowerCase() : '';
 
         /* Monto: leer del atributo data-amount del <tr> para robustez */
         var amountVal   = parseFloat(row.dataset.amount) || 0;
 
+        var matchMethod = !method || methodVal === method;
+
         var match = (
-            (!search   || merchantVal.includes(search) || detailsVal.includes(search) || idText.includes(search))
+            (!search   || merchantVal.includes(search) || detailsVal.includes(search) || categoryVal.toLowerCase().includes(search) || idText.includes(search))
          && (!from     || dateVal >= from)
          && (!to       || dateVal <= to)
          && (!category || categoryVal.includes(category))
          && (!type     || typeVal === type)
+         && matchMethod
         );
 
         row.style.display = match ? '' : 'none';
-        if (match) { count++; total += amountVal; }
+        if (match) {
+            count++;
+            total += amountVal;
+            if (methodVal === 'EFECTIVO') totalEfectivo += amountVal;
+            else totalTarjeta += amountVal;
+        }
     });
 
-    var vc = document.getElementById('visible-count');
-    if (vc) vc.textContent = count;
-    var ft = document.getElementById('filtered-total');
-    if (ft) ft.textContent = '$' + total.toLocaleString('en-US', {minimumFractionDigits: 2});
+    updateSummaryTotals(count, total, totalEfectivo, totalTarjeta);
+}
+
+function applyFilters() {
+    applyLocalFilters();
 }
 
 /* ── Inicializar al cargar ── */
@@ -341,8 +531,13 @@ function initPage() {
     });
     /* Formatear fechas */
     document.querySelectorAll('.date-hidden').forEach(function(inp) { updateDateDisplay(inp); });
+    /* Guardar snapshot inicial para restaurar al limpiar búsqueda global */
+    var tbody = document.getElementById('transactions-list');
+    if (tbody && initialRowsHtml === null) {
+        initialRowsHtml = tbody.innerHTML;
+    }
     /* Calcular total inicial */
-    applyFilters();
+    applyLocalFilters();
 }
 
 if (document.readyState === 'loading') {
